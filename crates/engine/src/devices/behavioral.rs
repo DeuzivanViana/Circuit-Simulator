@@ -298,10 +298,12 @@ pub struct LinearRegulator {
 }
 
 struct RegOp {
-    iout: f64,
-    d_vin: f64,
-    d_vref: f64,
-    d_vout: f64,
+    /// Pass-element current, drawn from the input (>= 0).
+    isrc: f64,
+    dsrc: [f64; 3],
+    /// Small error-amplifier sink/source path between output and reference.
+    ilin: f64,
+    dlin: [f64; 3],
     iref: f64,
     diref_dvin: f64,
     diref_dvref: f64,
@@ -315,24 +317,34 @@ impl LinearRegulator {
     fn eval(&self, vin: f64, vref: f64, vout: f64) -> RegOp {
         let m = &self.model;
         let u = vin - vref - m.dropout;
-        let w = 0.05;
-        let (spm, sm) = softplus(m.v_ref - u, w);
-        let mval = m.v_ref - spm; // smooth min(v_ref, u)
+        let (spm, sm) = softplus(m.v_ref - u, 0.05);
+        let mval = m.v_ref - spm; // smooth min(v_ref, u): dropout region
         let dm_du = sm;
         let (vt_rel, s2) = softplus(mval, 0.02);
-        let vt = vref + vt_rel;
         let dvt_dvin = s2 * dm_du;
         let dvt_dvref = 1.0 - s2 * dm_du;
-        let g = if vt >= vout { 1.0 / m.r_out } else { 1e-3 };
-        let iraw = g * (vt - vout);
-        let t = (iraw / m.i_limit).tanh();
-        let iout = m.i_limit * t;
-        let di = g * (1.0 - t * t);
+        let d = vref + vt_rel - vout;
+        // The pass transistor only sources current (from a higher input potential); the
+        // hand-over to "off" is smooth so Newton-Raphson sees a continuous derivative.
+        let g_lo = 1e-5;
+        let (sp, sg) = softplus(d, 2e-3);
+        let t = ((1.0 / m.r_out - g_lo) * sp / m.i_limit).tanh();
+        let isrc = m.i_limit * t;
+        let ds = (1.0 - t * t) * (1.0 / m.r_out - g_lo) * sg;
+        let ilin = g_lo * d;
         let vs = vin - vref;
         let tq = (vs / 0.5).tanh();
         let iref = m.i_ref * tq.max(0.0);
         let diref = if tq > 0.0 { m.i_ref * (1.0 - tq * tq) / 0.5 } else { 0.0 };
-        RegOp { iout, d_vin: di * dvt_dvin, d_vref: di * dvt_dvref, d_vout: -di, iref, diref_dvin: diref, diref_dvref: -diref }
+        RegOp {
+            isrc,
+            dsrc: [ds * dvt_dvin, ds * dvt_dvref, -ds],
+            ilin,
+            dlin: [g_lo * dvt_dvin, g_lo * dvt_dvref, -g_lo],
+            iref,
+            diref_dvin: diref,
+            diref_dvref: -diref,
+        }
     }
 }
 
@@ -350,22 +362,24 @@ impl Device for LinearRegulator {
         let [inp, rf, out] = self.nodes;
         let (vin, vref, vout) = (s.v(inp), s.v(rf), s.v(out));
         let op = self.eval(vin, vref, vout);
-        let t_out = [(inp, GROUND, op.d_vin, vin), (rf, GROUND, op.d_vref, vref), (out, GROUND, op.d_vout, vout)];
-        let t_ref = [(inp, GROUND, op.diref_dvin, vin), (rf, GROUND, op.diref_dvref, vref)];
-        // Input supplies output current + reference current.
-        let t_in: Vec<_> = t_out.iter().chain(t_ref.iter()).copied().collect();
-        s.terminal_current(inp, op.iout + op.iref, &t_in);
-        let neg_out: Vec<_> = t_out.iter().map(|&(a, b, g, v)| (a, b, -g, v)).collect();
-        s.terminal_current(out, -op.iout, &neg_out);
-        let neg_ref: Vec<_> = t_ref.iter().map(|&(a, b, g, v)| (a, b, -g, v)).collect();
-        s.terminal_current(rf, -op.iref, &neg_ref);
-        // Tiny leakage keeps an unloaded output defined.
+        let v = [(inp, vin), (rf, vref), (out, vout)];
+        let terms = |d: [f64; 3], sign: f64| -> Vec<(NodeId, NodeId, f64, f64)> { (0..3).map(|k| (v[k].0, GROUND, sign * d[k], v[k].1)).collect() };
+        let iref_d = [op.diref_dvin, op.diref_dvref, 0.0];
+        // KCL (currents into the device): in = isrc + iref, out = -(isrc + ilin),
+        // ref = ilin - iref.
+        let sum = |a: [f64; 3], b: [f64; 3], sb: f64| [a[0] + sb * b[0], a[1] + sb * b[1], a[2] + sb * b[2]];
+        s.terminal_current(inp, op.isrc + op.iref, &terms(sum(op.dsrc, iref_d, 1.0), 1.0));
+        s.terminal_current(out, -(op.isrc + op.ilin), &terms(sum(op.dsrc, op.dlin, 1.0), -1.0));
+        s.terminal_current(rf, op.ilin - op.iref, &terms(sum(op.dlin, iref_d, -1.0), 1.0));
+        // Tiny leakage keeps an unloaded output defined; the bias network defines an
+        // unconnected input (1 MΩ).
         s.conductance(out, rf, 1e-7);
+        s.conductance(inp, rf, 1e-6);
     }
     fn report(&self, sol: &Solution) -> DeviceReport {
         let [inp, rf, out] = self.nodes;
         let op = self.eval(sol.voltage(inp), sol.voltage(rf), sol.voltage(out));
-        report_from_currents(sol, &self.nodes, vec![op.iout + op.iref, -op.iref, -op.iout])
+        report_from_currents(sol, &self.nodes, vec![op.isrc + op.iref, op.ilin - op.iref, -(op.isrc + op.ilin)])
     }
     impl_any!();
 }

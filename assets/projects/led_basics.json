@@ -1,0 +1,401 @@
+{
+  "name": "LED, button & dimmer",
+  "description": "Press the button (hold left mouse) to light the red LED. Scroll over the potentiometer to dim the green LED.",
+  "boards": [
+    {
+      "id": 2,
+      "name": "LED board",
+      "position": [
+        0.0,
+        0.0,
+        3.0
+      ],
+      "rotation_deg": 0.0,
+      "size": [
+        50.0,
+        36.0
+      ],
+      "thickness": 1.6,
+      "mask": "Black",
+      "corner_radius": 1.0,
+      "holes": [],
+      "copper_oz": 1.0
+    }
+  ],
+  "parts": [
+    {
+      "id": 1,
+      "def": "bench_supply",
+      "refdes": "PSU1",
+      "params": {
+        "current": {
+          "Number": 0.2
+        },
+        "on": {
+          "Bool": true
+        },
+        "voltage": {
+          "Number": 5.0
+        }
+      },
+      "placement": {
+        "board": null,
+        "pos": [
+          -40.0,
+          130.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 3,
+      "def": "screw_terminal",
+      "refdes": "J1",
+      "params": {
+        "pins": {
+          "Choice": "2"
+        }
+      },
+      "placement": {
+        "board": 2,
+        "pos": [
+          -18.0,
+          0.0,
+          0.0
+        ],
+        "rotation_deg": 90.0
+      }
+    },
+    {
+      "id": 4,
+      "def": "push_button",
+      "refdes": "SW1",
+      "params": {
+        "size": {
+          "Choice": "6x6 THT"
+        }
+      },
+      "placement": {
+        "board": 2,
+        "pos": [
+          -6.0,
+          8.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 5,
+      "def": "resistor",
+      "refdes": "R1",
+      "params": {
+        "package": {
+          "Choice": "Axial 1/4W"
+        },
+        "tolerance": {
+          "Choice": "5%"
+        },
+        "value": {
+          "Number": 220.0
+        }
+      },
+      "placement": {
+        "board": 2,
+        "pos": [
+          6.0,
+          8.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 6,
+      "def": "led",
+      "refdes": "LED1",
+      "params": {
+        "color": {
+          "Choice": "Red"
+        },
+        "package": {
+          "Choice": "5mm"
+        }
+      },
+      "placement": {
+        "board": 2,
+        "pos": [
+          17.0,
+          8.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 7,
+      "def": "potentiometer",
+      "refdes": "RV1",
+      "params": {
+        "package": {
+          "Choice": "RV09 rotary"
+        },
+        "position": {
+          "Number": 40.0
+        },
+        "taper": {
+          "Choice": "Linear (B)"
+        },
+        "value": {
+          "Number": 1000.0
+        }
+      },
+      "placement": {
+        "board": 2,
+        "pos": [
+          -4.0,
+          -7.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 8,
+      "def": "resistor",
+      "refdes": "R2",
+      "params": {
+        "package": {
+          "Choice": "Axial 1/4W"
+        },
+        "tolerance": {
+          "Choice": "5%"
+        },
+        "value": {
+          "Number": 220.0
+        }
+      },
+      "placement": {
+        "board": 2,
+        "pos": [
+          8.0,
+          -10.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 9,
+      "def": "led",
+      "refdes": "LED2",
+      "params": {
+        "color": {
+          "Choice": "Green"
+        },
+        "package": {
+          "Choice": "5mm"
+        }
+      },
+      "placement": {
+        "board": 2,
+        "pos": [
+          17.0,
+          -10.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    }
+  ],
+  "traces": [
+    {
+      "board": 2,
+      "a": {
+        "part": 3,
+        "pad": "1"
+      },
+      "b": {
+        "part": 4,
+        "pad": "1"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -9.25,
+          -2.54
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 4,
+        "pad": "1"
+      },
+      "b": {
+        "part": 7,
+        "pad": "3"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -9.25,
+          -13.5
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 4,
+        "pad": "3"
+      },
+      "b": {
+        "part": 5,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          0.9200001,
+          10.25
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 5,
+        "pad": "2"
+      },
+      "b": {
+        "part": 6,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          15.73,
+          8.0
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 7,
+        "pad": "2"
+      },
+      "b": {
+        "part": 8,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          2.92,
+          -13.5
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 8,
+        "pad": "2"
+      },
+      "b": {
+        "part": 9,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          15.73,
+          -10.0
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 3,
+        "pad": "2"
+      },
+      "b": {
+        "part": 9,
+        "pad": "2"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          18.27,
+          2.54
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 9,
+        "pad": "2"
+      },
+      "b": {
+        "part": 6,
+        "pad": "2"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          18.27,
+          8.0
+        ]
+      ]
+    }
+  ],
+  "wires": [
+    {
+      "a": {
+        "part": 1,
+        "pad": "+"
+      },
+      "b": {
+        "part": 3,
+        "pad": "1"
+      },
+      "color": [
+        200,
+        40,
+        40
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 1,
+        "pad": "-"
+      },
+      "b": {
+        "part": 3,
+        "pad": "2"
+      },
+      "color": [
+        30,
+        30,
+        30
+      ],
+      "awg": 22
+    }
+  ],
+  "settings": {
+    "conductor_resistance": false,
+    "tolerances": false,
+    "max_step": 0.00005,
+    "mcu_quantum": 0.00005,
+    "min_edge_step": 4e-6,
+    "speed": 1.0
+  },
+  "next_id": 10
+}

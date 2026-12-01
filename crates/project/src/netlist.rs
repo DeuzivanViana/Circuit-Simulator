@@ -1,0 +1,250 @@
+//! Netlist extraction: pads joined by traces and wires become nets, then every part's
+//! electrical model is built into one [`Circuit`].
+
+use std::collections::{HashMap, HashSet};
+
+use cs_engine::devices::Resistor;
+use cs_engine::{Circuit, NodeId};
+use cs_library::{Binding, BuildCtx, BuildSettings, Category, Library, Params};
+
+use crate::model::{footprint_of, Id, PadRef, Project};
+
+/// Copper resistivity at 20 °C (Ω·m).
+pub const COPPER_RESISTIVITY: f64 = 1.72e-8;
+
+/// A set of electrically connected pads.
+#[derive(Debug, Clone)]
+pub struct Net {
+    pub name: String,
+    pub pads: Vec<PadRef>,
+    pub is_ground: bool,
+}
+
+/// Electrical model of one placed part.
+#[derive(Debug, Clone)]
+pub struct PartModel {
+    pub part: Id,
+    pub refdes: String,
+    pub def: String,
+    pub params: Params,
+    pub bindings: Vec<Binding>,
+}
+
+/// Result of [`build`].
+pub struct Netlist {
+    pub circuit: Circuit,
+    pub nets: Vec<Net>,
+    /// Pad -> index into `nets`.
+    pub pad_net: HashMap<PadRef, usize>,
+    /// Pad -> circuit node (None when nothing electrical touches the pad).
+    pub pad_node: HashMap<PadRef, NodeId>,
+    pub parts: Vec<PartModel>,
+    /// Problems found while building (unknown parts, dangling wires...).
+    pub warnings: Vec<String>,
+}
+
+struct UnionFind {
+    parent: Vec<usize>,
+}
+
+impl UnionFind {
+    fn new(n: usize) -> Self {
+        Self { parent: (0..n).collect() }
+    }
+    fn find(&mut self, mut x: usize) -> usize {
+        while self.parent[x] != x {
+            self.parent[x] = self.parent[self.parent[x]];
+            x = self.parent[x];
+        }
+        x
+    }
+    fn union(&mut self, a: usize, b: usize) {
+        let (ra, rb) = (self.find(a), self.find(b));
+        if ra != rb {
+            self.parent[rb.max(ra)] = rb.min(ra);
+        }
+    }
+}
+
+fn is_ground_label(label: &str) -> bool {
+    let l = label.trim().to_ascii_uppercase();
+    l == "GND" || l == "-" || l == "V-" || l == "VSS" || l == "0V" || l.starts_with("GND") || l.starts_with("- ") || l == "BAT-"
+}
+
+fn stable_seed(s: &str) -> u64 {
+    // FNV-1a: deterministic across runs and platforms.
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// Build the electrical model of the whole project.
+pub fn build(project: &Project, lib: &Library) -> Netlist {
+    let mut warnings = Vec::new();
+
+    // 1. Enumerate every pad.
+    let mut pads: Vec<(PadRef, String, bool)> = Vec::new(); // (pad, label, belongs to a power source)
+    let mut index: HashMap<PadRef, usize> = HashMap::new();
+    for part in &project.parts {
+        let Some(def) = lib.get(&part.def) else {
+            warnings.push(format!("{}: unknown component '{}' skipped", part.refdes, part.def));
+            continue;
+        };
+        if let Some(fp) = footprint_of(lib, part) {
+            for p in &fp.pads {
+                let r = PadRef::new(part.id, p.name.clone());
+                index.insert(r.clone(), pads.len());
+                pads.push((r, p.label.clone(), def.category == Category::Power));
+            }
+        }
+    }
+
+    // 2. Connectivity.
+    let mut uf = UnionFind::new(pads.len());
+    let mut links: Vec<(usize, usize, f64)> = Vec::new(); // conductor resistances
+    for t in &project.traces {
+        match (index.get(&t.a), index.get(&t.b)) {
+            (Some(&a), Some(&b)) => {
+                uf.union(a, b);
+                let len_mm = trace_length(project, lib, t);
+                let oz = project.board(t.board).map_or(1.0, |b| f64::from(b.copper_oz));
+                let area = f64::from(t.width.max(0.05)) * 1e-3 * 35e-6 * oz;
+                links.push((a, b, COPPER_RESISTIVITY * len_mm * 1e-3 / area));
+            }
+            _ => warnings.push("trace references a missing pad".into()),
+        }
+    }
+    for w in &project.wires {
+        match (index.get(&w.a), index.get(&w.b)) {
+            (Some(&a), Some(&b)) => {
+                uf.union(a, b);
+                let pa = project.pad_world(lib, &w.a).unwrap_or([0.0; 3]);
+                let pb = project.pad_world(lib, &w.b).unwrap_or([0.0; 3]);
+                let d = ((pa[0] - pb[0]).powi(2) + (pa[1] - pb[1]).powi(2) + (pa[2] - pb[2]).powi(2)).sqrt();
+                let len_m = (f64::from(d) * 1.25 + 20.0) * 1e-3;
+                links.push((a, b, w.ohms_per_metre() * len_m));
+            }
+            _ => warnings.push("wire references a missing pad".into()),
+        }
+    }
+
+    // 3. Group into nets and pick the ground reference.
+    let mut root_to_net: HashMap<usize, usize> = HashMap::new();
+    let mut nets: Vec<Net> = Vec::new();
+    let mut pad_net = HashMap::new();
+    for i in 0..pads.len() {
+        let r = uf.find(i);
+        let n = *root_to_net.entry(r).or_insert_with(|| {
+            nets.push(Net { name: String::new(), pads: Vec::new(), is_ground: false });
+            nets.len() - 1
+        });
+        nets[n].pads.push(pads[i].0.clone());
+        pad_net.insert(pads[i].0.clone(), n);
+    }
+    let ground_score = |net: &Net| -> i32 {
+        let mut score = 0;
+        for p in &net.pads {
+            let i = index[p];
+            if is_ground_label(&pads[i].1) {
+                score += if pads[i].2 { 100 } else { 1 };
+            }
+        }
+        score
+    };
+    let ground = nets.iter().enumerate().filter(|(_, n)| n.pads.len() > 1 || ground_score(n) >= 100).max_by_key(|(_, n)| ground_score(n)).filter(|(_, n)| ground_score(n) > 0).map(|(i, _)| i);
+    let refdes_of: HashMap<Id, &str> = project.parts.iter().map(|p| (p.id, p.refdes.as_str())).collect();
+    for (i, net) in nets.iter_mut().enumerate() {
+        net.is_ground = Some(i) == ground;
+        net.name = if net.is_ground {
+            "GND".to_string()
+        } else {
+            // Name after a meaningful pad label when there is one (VCC, SDA...), else N<i>.
+            let first = &net.pads[0];
+            format!("N{}_{}.{}", i, refdes_of.get(&first.part).copied().unwrap_or("?"), first.pad)
+        };
+    }
+
+    // 4. Node naming: one node per net (ideal copper) or per pad (resistive copper).
+    let resistive = project.settings.conductor_resistance;
+    let node_name = |pad_i: usize, pad_net: &HashMap<PadRef, usize>, nets: &[Net]| -> String {
+        let n = pad_net[&pads[pad_i].0];
+        if resistive {
+            let p = &pads[pad_i].0;
+            if nets[n].is_ground && nets[n].pads.first() == Some(p) {
+                "0".into()
+            } else {
+                format!("{}/{}.{}", nets[n].name, refdes_of.get(&p.part).copied().unwrap_or("?"), p.pad)
+            }
+        } else if nets[n].is_ground {
+            "0".into()
+        } else {
+            nets[n].name.clone()
+        }
+    };
+
+    let mut circuit = Circuit::new();
+    if resistive {
+        for (k, (a, b, r)) in links.iter().enumerate() {
+            let na = node_name(*a, &pad_net, &nets);
+            let nb = node_name(*b, &pad_net, &nets);
+            let (na, nb) = (circuit.node(&na), circuit.node(&nb));
+            circuit.add_device(Resistor::new(format!("copper{k}"), na, nb, r.max(1e-5)));
+        }
+    }
+
+    // 5. Build each part.
+    let settings = BuildSettings { apply_tolerances: project.settings.tolerances };
+    let mut parts = Vec::new();
+    for part in &project.parts {
+        let Some(def) = lib.get(&part.def) else { continue };
+        let params = def.normalize(&part.params);
+        let mut pin_nets: HashMap<String, String> = HashMap::new();
+        let mut floating: HashSet<String> = HashSet::new();
+        if let Some(fp) = footprint_of(lib, part) {
+            for p in &fp.pads {
+                let r = PadRef::new(part.id, p.name.clone());
+                let i = index[&r];
+                pin_nets.insert(p.name.clone(), node_name(i, &pad_net, &nets));
+                if nets[pad_net[&r]].pads.len() == 1 {
+                    floating.insert(p.name.clone());
+                }
+            }
+        }
+        let mut ctx = BuildCtx::new(&mut circuit, &part.refdes, &pin_nets, &settings, stable_seed(&part.refdes)).with_floating(&floating);
+        (def.build)(&params, &mut ctx);
+        let bindings = std::mem::take(&mut ctx.bindings);
+        parts.push(PartModel { part: part.id, refdes: part.refdes.clone(), def: part.def.clone(), params, bindings });
+    }
+
+    // 6. Resolve pad nodes (only nets some model touched exist in the circuit).
+    let mut pad_node = HashMap::new();
+    for (i, (p, _, _)) in pads.iter().enumerate() {
+        let name = node_name(i, &pad_net, &nets);
+        if name == "0" {
+            pad_node.insert(p.clone(), cs_engine::GROUND);
+        } else if let Some(n) = circuit.find_node(&name) {
+            pad_node.insert(p.clone(), n);
+        }
+    }
+
+    Netlist { circuit, nets, pad_net, pad_node, parts, warnings }
+}
+
+/// Routed length of a trace (mm): pad to route points to pad.
+pub fn trace_length(project: &Project, lib: &Library, t: &crate::model::Trace) -> f64 {
+    let Some(board) = project.board(t.board) else { return 0.0 };
+    let mut pts: Vec<[f32; 2]> = Vec::new();
+    if let Some(a) = project.pad_world(lib, &t.a) {
+        let l = board.to_local(a);
+        pts.push([l[0], l[1]]);
+    }
+    pts.extend(t.points.iter().copied());
+    if let Some(b) = project.pad_world(lib, &t.b) {
+        let l = board.to_local(b);
+        pts.push([l[0], l[1]]);
+    }
+    pts.windows(2).map(|w| f64::from(((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2)).sqrt())).sum()
+}

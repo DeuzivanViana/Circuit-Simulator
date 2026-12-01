@@ -195,6 +195,11 @@ pub struct Servo {
     pub signal_resistance: f64,
     pub angle_deg: f64,
     pub target_deg: f64,
+    /// Stall torque at nominal voltage (N·m).
+    pub stall_torque: f64,
+    /// When true the horn angle is integrated by an external rigid-body solver which
+    /// writes it back with [`Servo::set_mechanics`].
+    pub external_mechanics: bool,
     meter: PulseMeter,
     moving: bool,
 }
@@ -213,6 +218,8 @@ impl Servo {
             signal_resistance: 47e3,
             angle_deg: 90.0,
             target_deg: 90.0,
+            stall_torque: 0.18,
+            external_mechanics: false,
             meter: PulseMeter::default(),
             moving: false,
         }
@@ -222,7 +229,16 @@ impl Servo {
         s.speed_dps = 315.0;
         s.idle_current = 10e-3;
         s.moving_current = 500e-3;
+        s.stall_torque = 0.94;
         s
+    }
+    /// Write back the horn state computed by an external mechanics solver.
+    pub fn set_mechanics(&mut self, angle_deg: f64, moving: bool) {
+        self.angle_deg = angle_deg;
+        self.moving = moving;
+    }
+    pub fn is_moving(&self) -> bool {
+        self.moving
     }
     fn supply_current(&self) -> f64 {
         if self.moving {
@@ -262,6 +278,9 @@ impl Device for Servo {
                 self.target_deg = frac * 180.0;
             }
         }
+        if self.external_mechanics {
+            return;
+        }
         if let Some(dt) = info.dt() {
             let powered = vsup > 3.0;
             let err = self.target_deg - self.angle_deg;
@@ -276,6 +295,9 @@ impl Device for Servo {
     fn reset(&mut self) {
         self.meter = PulseMeter::default();
         self.moving = false;
+    }
+    fn is_settled(&self) -> bool {
+        !self.moving || self.external_mechanics
     }
     fn report(&self, sol: &Solution) -> DeviceReport {
         let [sig, vcc, gnd] = self.nodes;
@@ -318,7 +340,7 @@ impl BldcModel {
     pub fn micro_1104_7500kv() -> Self {
         Self { kv: 7500.0, resistance: 0.28, no_load_current: 0.3, inertia: 4e-7, thrust_coeff: 4.5e-8, torque_coeff: 3.6e-10 }
     }
-    fn ke(&self) -> f64 {
+    pub fn ke(&self) -> f64 {
         60.0 / (2.0 * PI * self.kv)
     }
 }
@@ -426,6 +448,9 @@ impl Device for EscMotor {
             }
             self.angle = (self.angle + self.omega * dt) % (2.0 * PI);
         }
+    }
+    fn is_settled(&self) -> bool {
+        self.throttle == 0.0 && (self.omega == 0.0 || self.external_mechanics)
     }
     fn reset(&mut self) {
         self.omega = 0.0;

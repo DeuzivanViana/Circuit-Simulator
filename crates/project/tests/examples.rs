@@ -1,0 +1,191 @@
+use std::path::PathBuf;
+use std::time::Instant;
+
+use cs_library::{Library, ParamValue};
+use cs_project::examples;
+use cs_project::*;
+
+fn fw() -> FirmwareStore {
+    FirmwareStore::new(vec![PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/firmware"))])
+}
+
+fn load(id: &str) -> (Project, SimRuntime) {
+    let lib = Library::standard();
+    let p = (examples::by_id(id).unwrap().build)(&lib);
+    let rt = SimRuntime::new(&p, &lib, &fw());
+    assert!(rt.layout.warnings.is_empty(), "{id}: {:?}", rt.layout.warnings);
+    (p, rt)
+}
+
+fn run(rt: &mut SimRuntime, seconds: f64) -> f64 {
+    let t0 = Instant::now();
+    let mut t = 0.0;
+    while t < seconds {
+        rt.advance(1e-3);
+        t += 1e-3;
+        assert!(rt.error.is_none(), "{:?} at {}", rt.error, rt.time());
+    }
+    t0.elapsed().as_secs_f64()
+}
+
+fn readout(s: &Snapshot, part: Id, key: &str) -> String {
+    s.parts[&part].readouts.iter().find(|r| r.0 == key).map(|r| r.1.clone()).unwrap_or_default()
+}
+
+#[test]
+fn all_examples_build_and_run() {
+    for e in examples::all() {
+        let (_, mut rt) = load(e.id);
+        let wall = run(&mut rt, 0.05);
+        println!("{:16} unknowns={:3} wall/sim={:.2}", e.id, rt.layout.unknowns, wall / 0.05);
+    }
+}
+
+#[test]
+fn json_roundtrip() {
+    let lib = Library::standard();
+    for e in examples::all() {
+        let p = (e.build)(&lib);
+        let q = Project::from_json(&p.to_json()).unwrap();
+        assert_eq!(p, q);
+    }
+}
+
+#[test]
+fn led_button_and_dimmer() {
+    let (p, mut rt) = load("led_basics");
+    let sw = p.part_by_refdes("SW1").unwrap().id;
+    let red = p.part_by_refdes("LED1").unwrap().id;
+    let green = p.part_by_refdes("LED2").unwrap().id;
+    run(&mut rt, 0.01);
+    let s = rt.snapshot(0, true, 1.0);
+    assert!(s.parts[&red].glow < 0.01, "red LED should be off");
+    let g1 = s.parts[&green].glow;
+    assert!(g1 > 0.05, "green {g1}");
+    rt.set_pressed(sw, true);
+    run(&mut rt, 0.01);
+    let s = rt.snapshot(0, true, 1.0);
+    // (5 V - ~1.95 V) / 220 Ω ≈ 13.9 mA, nominal 20 mA.
+    let g = s.parts[&red].glow;
+    assert!((0.6..0.78).contains(&g), "red glow {g}");
+    let rv = p.part_by_refdes("RV1").unwrap().id;
+    rt.set_live_param(rv, "position", &ParamValue::Number(100.0));
+    run(&mut rt, 0.01);
+    let s = rt.snapshot(0, true, 1.0);
+    assert!(s.parts[&green].glow > g1 * 1.3, "dimmer: {} vs {g1}", s.parts[&green].glow);
+}
+
+#[test]
+fn flasher_555_frequency() {
+    let (p, mut rt) = load("astable_555");
+    let led = p.part_by_refdes("LED1").unwrap().id;
+    let mut last = false;
+    let mut edges = Vec::new();
+    for i in 0..4000 {
+        rt.advance(1e-3);
+        let on = rt.snapshot(0, true, 1.0).parts[&led].glow > 0.3;
+        if on && !last && i > 0 {
+            edges.push(rt.time());
+        }
+        last = on;
+    }
+    assert!(edges.len() >= 4, "edges {edges:?}");
+    let f = (edges.len() - 2) as f64 / (edges[edges.len() - 1] - edges[1]);
+    // 1.44 / ((1k + 94k) · 10 µF) = 1.516 Hz
+    assert!((f - 1.516).abs() < 0.12, "f = {f}");
+}
+
+#[test]
+fn motor_spins_up_in_box3d() {
+    let (p, mut rt) = load("motor_driver");
+    let sw = p.part_by_refdes("SW1").unwrap().id;
+    let m = p.part_by_refdes("M1").unwrap().id;
+    run(&mut rt, 0.05);
+    rt.set_live_param(sw, "position", &ParamValue::Bool(true));
+    run(&mut rt, 1.5);
+    let s = rt.snapshot(0, true, 1.0);
+    let rpm: f64 = readout(&s, m, "Speed").trim_end_matches(" rpm").parse().unwrap();
+    println!("motor {:?}", s.parts[&m].readouts);
+    assert!(rpm > 8000.0 && rpm < 25000.0, "rpm {rpm}");
+    rt.set_live_param(sw, "position", &ParamValue::Bool(false));
+    run(&mut rt, 2.0);
+    let s = rt.snapshot(0, true, 1.0);
+    let rpm2: f64 = readout(&s, m, "Speed").trim_end_matches(" rpm").parse().unwrap();
+    assert!(rpm2 < rpm * 0.2, "coasting rpm {rpm2}");
+}
+
+#[test]
+fn night_light_reacts_to_darkness() {
+    let (p, mut rt) = load("night_light");
+    let ldr = p.part_by_refdes("LDR1").unwrap().id;
+    let led = p.part_by_refdes("LED1").unwrap().id;
+    run(&mut rt, 0.02);
+    let bright = rt.snapshot(0, true, 1.0).parts[&led].glow;
+    rt.set_live_param(ldr, "lux", &ParamValue::Number(2.0));
+    run(&mut rt, 0.02);
+    let dark = rt.snapshot(0, true, 1.0).parts[&led].glow;
+    assert!(bright < 0.05 && dark > 0.3, "bright {bright} dark {dark}");
+}
+
+#[test]
+fn digispark_drives_oled_over_bitbang_i2c() {
+    let (p, mut rt) = load("digispark_oled");
+    let oled = p.part_by_refdes("DS1").unwrap().id;
+    let wall = run(&mut rt, 1.5);
+    let s = rt.snapshot(0, true, 1.0);
+    let d = &s.displays[&oled];
+    let lit = d.pixels.iter().filter(|p| **p != 0).count();
+    println!("digispark: wall {wall:.2}s for 1.5 s, lit {lit}, newton/s {:.0}", s.newton_per_second);
+    assert!(d.lit && lit > 200, "lit {lit} {:?}", s.parts[&oled].readouts);
+}
+
+#[test]
+fn nano_oled_pot_full_board() {
+    let (p, mut rt) = load("nano_oled_pot");
+    let u = p.part_by_refdes("U1").unwrap().id;
+    let oled = p.part_by_refdes("DS1").unwrap().id;
+    let wall = run(&mut rt, 1.2);
+    let s = rt.snapshot(0, true, 1.0);
+    let serial = &s.serial[&u];
+    println!("nano: wall {wall:.2}s for 1.2 s; {:?}\n{serial}", s.parts[&u].readouts);
+    assert!(serial.contains("A0=5"), "serial: {serial}");
+    let d = &s.displays[&oled];
+    assert!(d.lit && d.pixels.iter().filter(|p| **p != 0).count() > 300);
+    // PWM LED on D9 at ~50 % duty: average current about half of the DC value.
+    let led = p.part_by_refdes("LED3").unwrap().id;
+    let g = s.parts[&led].glow;
+    assert!(g > 0.15 && g < 0.6, "pwm glow {g}");
+}
+
+#[test]
+fn nano_servo_and_drone_motor() {
+    let (p, mut rt) = load("nano_servo_esc");
+    let rv = p.part_by_refdes("RV1").unwrap().id;
+    let servo = p.part_by_refdes("M1").unwrap().id;
+    let motor = p.part_by_refdes("M2").unwrap().id;
+    run(&mut rt, 2.5);
+    // Pot at 0 %: minimum throttle, so the ESC arms and the motor stays still.
+    let s0 = rt.snapshot(0, true, 1.0);
+    let rpm0: f64 = readout(&s0, motor, "Speed").trim_end_matches(" rpm").parse().unwrap();
+    assert!(rpm0 < 100.0, "motor should idle at minimum throttle, rpm {rpm0}");
+    rt.set_live_param(rv, "position", &ParamValue::Number(50.0));
+    let wall = run(&mut rt, 2.0);
+    let s = rt.snapshot(0, true, 1.0);
+    println!("servo {:?}\nmotor {:?}\nwall {wall:.2}", s.parts[&servo].readouts, s.parts[&motor].readouts);
+    let angle: f64 = readout(&s, servo, "Angle").trim_end_matches('°').parse().unwrap();
+    assert!((angle - 90.0).abs() < 6.0, "servo angle {angle}");
+    let rpm: f64 = readout(&s, motor, "Speed").trim_end_matches(" rpm").parse().unwrap();
+    assert!(rpm > 8000.0, "rpm {rpm}");
+}
+
+#[test]
+fn worker_thread_runs_in_real_time() {
+    let lib = std::sync::Arc::new(Library::standard());
+    let p = (examples::by_id("nano_blink").unwrap().build)(&lib);
+    let w = SimWorker::spawn(lib, fw());
+    w.send(Command::Load { project: Box::new(p), run: true });
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let s = w.snapshot();
+    println!("t = {:.3}, rtf = {:.2}", s.time, s.realtime_factor);
+    assert!(s.time > 1.0, "sim time {}", s.time);
+}

@@ -22,6 +22,10 @@ pub struct SimulatorOptions {
     pub method: IntegrationMethod,
     /// Smallest step the transient driver may take before giving up (s).
     pub min_step: f64,
+    /// Once a dynamic circuit has settled, [`Simulator::advance_to`] stops solving and
+    /// catches up with one step of at most this length (s). Slow drifts are therefore
+    /// still integrated, just with larger steps.
+    pub max_quiet_step: f64,
 }
 
 impl Default for SimulatorOptions {
@@ -36,6 +40,7 @@ impl Default for SimulatorOptions {
             max_iter_tran: 60,
             method: IntegrationMethod::Trapezoidal,
             min_step: 1e-15,
+            max_quiet_step: 1e-3,
         }
     }
 }
@@ -100,6 +105,12 @@ pub struct Simulator {
     discontinuity: bool,
     nonlinear: bool,
     dynamic: bool,
+    time_varying: bool,
+    /// An external input changed smoothly (knob, rotor speed): solve, keep the method.
+    touched: bool,
+    /// Consecutive accepted steps whose solution did not move (steady state detection).
+    quiet_steps: u32,
+    last_solve_time: f64,
     /// Statistics: total Newton iterations performed.
     pub newton_iterations: u64,
     /// Statistics: accepted transient steps.
@@ -124,6 +135,7 @@ impl Simulator {
         let n = num_nodes - 1 + next_branch;
         let nonlinear = circuit.devices.iter().any(|d| d.is_nonlinear());
         let dynamic = circuit.devices.iter().any(|d| d.is_reactive() || d.is_time_varying());
+        let time_varying = circuit.devices.iter().any(|d| d.is_time_varying());
         Self {
             circuit,
             options,
@@ -136,6 +148,10 @@ impl Simulator {
             discontinuity: true,
             nonlinear,
             dynamic,
+            time_varying,
+            touched: true,
+            quiet_steps: 0,
+            last_solve_time: 0.0,
             newton_iterations: 0,
             accepted_steps: 0,
         }
@@ -175,6 +191,20 @@ impl Simulator {
         self.circuit.devices.get_mut(id.0)?.as_any_mut().downcast_mut::<T>()
     }
 
+    /// Typed mutable access for smooth changes (knob position, rotor speed written by a
+    /// mechanics solver). Forces a solve but keeps the integration method.
+    pub fn device_mut_smooth<T: Device>(&mut self, id: DeviceId) -> Option<&mut T> {
+        self.touched = true;
+        self.quiet_steps = 0;
+        self.circuit.devices.get_mut(id.0)?.as_any_mut().downcast_mut::<T>()
+    }
+
+    /// Typed mutable access for state that does not affect the electrical stamp (a servo
+    /// horn angle written back by a mechanics solver). Does not force a solve.
+    pub fn device_mut_quiet<T: Device>(&mut self, id: DeviceId) -> Option<&mut T> {
+        self.circuit.devices.get_mut(id.0)?.as_any_mut().downcast_mut::<T>()
+    }
+
     pub fn device<T: Device>(&self, id: DeviceId) -> Option<&T> {
         self.circuit.devices.get(id.0)?.as_any().downcast_ref::<T>()
     }
@@ -191,7 +221,14 @@ impl Simulator {
 
     /// True when the next transient step could produce a different solution.
     pub fn needs_solve(&self) -> bool {
-        self.discontinuity || self.dynamic
+        self.discontinuity || self.touched || (self.dynamic && !self.is_settled())
+    }
+
+    /// Steady state reached: the last accepted steps did not change the solution, no
+    /// source varies with time and every device reports no hidden internal motion.
+    /// Stepping such a circuit reproduces the same solution, so it can be skipped.
+    pub fn is_settled(&self) -> bool {
+        self.quiet_steps >= 3 && !self.time_varying && !self.discontinuity && !self.touched && self.circuit.devices.iter().all(|d| d.is_settled())
     }
 
     /// Reset all device states and the solution to the power-off condition (t = 0).
@@ -202,6 +239,8 @@ impl Simulator {
         self.solution.x.iter_mut().for_each(|v| *v = 0.0);
         self.solution.time = 0.0;
         self.discontinuity = true;
+        self.quiet_steps = 0;
+        self.accepted_steps = 0;
     }
 
     fn unknown_name(&self, index: usize) -> String {
@@ -284,10 +323,20 @@ impl Simulator {
                 self.discontinuity = true;
             }
         }
+        if let AnalysisMode::Transient { .. } = mode {
+            let nn = self.num_nodes - 1;
+            let quiet = x.iter().zip(&self.solution.x).enumerate().all(|(i, (a, b))| {
+                let abs = if i < nn { self.options.vntol } else { 1e-9 };
+                (a - b).abs() <= 0.05 * (self.options.reltol * a.abs().max(b.abs()) + abs)
+            });
+            self.quiet_steps = if quiet { self.quiet_steps.saturating_add(1) } else { 0 };
+            self.touched = false;
+        }
         self.solution.x = x;
         if let AnalysisMode::Transient { time, .. } = mode {
             self.solution.time = time;
         }
+        self.last_solve_time = self.solution.time;
     }
 
     /// Compute the DC operating point (capacitors open, inductors shorted) and make it
@@ -404,14 +453,19 @@ impl Simulator {
         Ok(())
     }
 
-    /// Advance to `t_end` but skip solving entirely when nothing can change
-    /// (static circuit and no external input since the last solve).
+    /// Advance to `t_end`, skipping work while nothing can change: a static circuit
+    /// with no new input is not solved at all, and a settled dynamic circuit is caught
+    /// up with one larger step every `max_quiet_step` (which also verifies that it is
+    /// still settled).
     pub fn advance_to(&mut self, t_end: f64, max_step: f64) -> Result<(), SimError> {
-        if !self.needs_solve() && self.accepted_steps > 0 {
-            if self.next_breakpoint().map_or(true, |bp| bp > t_end) {
+        let idle = !self.discontinuity && !self.touched && (!self.dynamic || self.is_settled());
+        if idle && self.accepted_steps > 0 && self.next_breakpoint().map_or(true, |bp| bp > t_end) {
+            if !self.dynamic || t_end - self.last_solve_time < self.options.max_quiet_step {
                 self.solution.time = t_end.max(self.solution.time);
                 return Ok(());
             }
+            self.solution.time = self.last_solve_time;
+            self.step(t_end - self.last_solve_time)?;
         }
         self.run_until(t_end, max_step, |_| {})
     }

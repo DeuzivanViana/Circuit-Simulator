@@ -1,0 +1,11 @@
+[package]
+name = "cs_library"
+description = "Component library: parametric parts with variants, real millimetre footprints, 3D body descriptions and electrical models."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+cs_engine = { path = "../engine" }
+cs_avr = { path = "../avr" }

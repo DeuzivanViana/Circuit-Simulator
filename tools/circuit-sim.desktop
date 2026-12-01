@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Circuit Simulator
+Comment=3D electronics bench with real-time circuit, microcontroller and mechanical simulation
+Exec=sh -c 'cd "$(dirname "$(readlink -f "%k")")" && ./circuit-sim'
+Terminal=false
+Categories=Education;Electronics;Engineering;

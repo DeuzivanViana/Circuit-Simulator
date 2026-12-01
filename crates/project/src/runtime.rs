@@ -1,0 +1,976 @@
+//! Real-time co-simulation: analog MNA solver + AVR emulators + Box3D mechanics.
+//!
+//! Synchronisation scheme (per iteration):
+//! 1. Microcontrollers read their pin voltages from the last analog solution.
+//! 2. Each MCU executes until the end of the synchronisation quantum, or until an output
+//!    pin that drives something electrically meaningful changes (edges closer than
+//!    `min_edge_step` are merged).
+//! 3. The analog circuit is advanced to that instant with the previous pin drives, so
+//!    every edge lands at its real time (±`min_edge_step`).
+//! 4. New pin drives are applied, mechanics are stepped, probes and averages updated.
+//!
+//! Pins whose net carries no electrical load (only header pins) and I²C buses that are
+//! decoded digitally are updated lazily, which keeps serial / I²C traffic from forcing
+//! hundreds of thousands of analog solves per second.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use cs_avr::i2c::SharedSsd1306;
+use cs_avr::{Mcu, McuKind, Ssd1306, Ssd1306Handle, StopReason};
+use cs_engine::devices::*;
+use cs_engine::units::format_si;
+use cs_engine::{Device, DeviceId, NodeId, Simulator, SimulatorOptions};
+use cs_library::{Binding, Library, ParamValue, ParamsExt, RatingKind};
+
+use crate::mechanics::Mechanics;
+use crate::model::{Id, PadRef, Project};
+use crate::netlist::{self, Net};
+
+/// Where firmware images are looked up.
+#[derive(Debug, Clone, Default)]
+pub struct FirmwareStore {
+    pub dirs: Vec<PathBuf>,
+}
+
+impl FirmwareStore {
+    pub fn new(dirs: Vec<PathBuf>) -> Self {
+        Self { dirs }
+    }
+
+    /// Read an Intel HEX file by bare name (searched in `dirs`) or by path.
+    pub fn load(&self, name: &str) -> Result<String, String> {
+        let p = PathBuf::from(name);
+        if p.is_absolute() || name.contains('/') {
+            return std::fs::read_to_string(&p).map_err(|e| format!("{name}: {e}"));
+        }
+        for d in &self.dirs {
+            let f = d.join(name);
+            if f.exists() {
+                return std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()));
+            }
+        }
+        Err(format!("firmware '{name}' not found"))
+    }
+
+    /// All .hex files available in the search directories.
+    pub fn list(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for d in &self.dirs {
+            if let Ok(rd) = std::fs::read_dir(d) {
+                for e in rd.flatten() {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    if n.ends_with(".hex") && !out.contains(&n) {
+                        out.push(n);
+                    }
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+}
+
+/// Visual / inspector state of one part, produced for the renderer.
+#[derive(Debug, Clone, Default)]
+pub struct PartState {
+    /// Light output 0..1+ (LEDs), averaged over the last frame (PWM aware).
+    pub glow: f32,
+    pub glow_color: [u8; 3],
+    /// Rotor / horn angle (rad).
+    pub angle: f32,
+    /// Push button held, relay energised, buzzer sounding...
+    pub actuated: bool,
+    /// Inspector lines (label, value).
+    pub readouts: Vec<(String, String)>,
+    /// Absolute maximum rating exceeded.
+    pub overload: bool,
+}
+
+/// Emulated display contents.
+#[derive(Debug, Clone, Default)]
+pub struct DisplayFrame {
+    pub width: usize,
+    pub height: usize,
+    pub lit: bool,
+    /// One byte per pixel (0 / 1), row major.
+    pub pixels: Vec<u8>,
+    pub color: [u8; 3],
+    /// Rows above this use `color_top` (dual colour panels).
+    pub split_row: usize,
+    pub color_top: [u8; 3],
+    pub contrast: u8,
+    pub version: u64,
+}
+
+/// Static information about a built simulation.
+#[derive(Debug, Default)]
+pub struct Layout {
+    pub nets: Vec<Net>,
+    pub pad_net: HashMap<PadRef, usize>,
+    pub pad_node: HashMap<PadRef, NodeId>,
+    pub warnings: Vec<String>,
+    pub unknowns: usize,
+    pub device_count: usize,
+}
+
+/// Everything the renderer needs from one simulation frame.
+#[derive(Debug, Clone, Default)]
+pub struct Snapshot {
+    pub generation: u64,
+    pub time: f64,
+    pub running: bool,
+    pub realtime_factor: f64,
+    pub error: Option<String>,
+    pub layout: Arc<Layout>,
+    /// Node voltages indexed by node id (0 = ground).
+    pub voltages: Vec<f64>,
+    pub parts: HashMap<Id, PartState>,
+    pub displays: HashMap<Id, DisplayFrame>,
+    pub serial: HashMap<Id, String>,
+    pub warnings: Vec<(Id, String)>,
+    /// Probe traces: (time, volts) pairs, oldest first.
+    pub probes: Vec<(PadRef, Vec<[f32; 2]>)>,
+    pub newton_per_second: f64,
+    pub mcu_mips: f64,
+}
+
+impl Snapshot {
+    pub fn pad_voltage(&self, pad: &PadRef) -> Option<f64> {
+        let n = *self.layout.pad_node.get(pad)?;
+        self.voltages.get(n).copied()
+    }
+}
+
+const SERIAL_CAP: usize = 24_000;
+const PROBE_CAP: usize = 6000;
+const PROBE_DT: f64 = 10e-6;
+const PROBE_COARSE_DT: f64 = 2e-3;
+const PROBE_COARSE_CAP: usize = 20_000;
+const LAZY_PERIOD: f64 = 0.5e-3;
+
+struct McuRt {
+    part: Id,
+    mcu: Mcu,
+    bank: DeviceId,
+    /// Bank index -> MCU pin.
+    pins: Vec<u8>,
+    nodes: Vec<NodeId>,
+    gnd: NodeId,
+    vcc: NodeId,
+    lazy: Vec<bool>,
+    applied: Vec<PinDrive>,
+    last_pin_v: Vec<f64>,
+    last_vcc: f64,
+    /// MCU pins without an analog node: driven to their logical level.
+    unbound: Vec<u8>,
+    unbound_v: Vec<f64>,
+    serial: String,
+    firmware: Option<String>,
+    firmware_error: Option<String>,
+    instr_mark: u64,
+}
+
+impl McuRt {
+    fn local_time(&self) -> f64 {
+        self.mcu.cycles as f64 / f64::from(self.mcu.f_cpu)
+    }
+}
+
+struct OledRt {
+    part: Id,
+    handle: Ssd1306Handle,
+    vcc: NodeId,
+    gnd: NodeId,
+    load: DeviceId,
+    powered: bool,
+    color: [u8; 3],
+    dual: bool,
+}
+
+struct LedRt {
+    part: Id,
+    device: DeviceId,
+    color: [u8; 3],
+    nominal: f64,
+    current: f64,
+    charge: f64,
+}
+
+/// Oscilloscope channel: a fine buffer (10 µs resolution, recent history) plus a coarse
+/// min / max envelope (2 ms buckets, ~20 s) so slow signals and short edges both show.
+struct Probe {
+    pad: PadRef,
+    node: Option<NodeId>,
+    samples: VecDeque<[f32; 2]>,
+    next_t: f64,
+    coarse: VecDeque<[f32; 2]>,
+    /// Current coarse bucket: (start, (t, v) of the minimum, (t, v) of the maximum).
+    bucket: Option<(f64, [f32; 2], [f32; 2])>,
+}
+
+impl Probe {
+    fn new(pad: PadRef, node: Option<NodeId>, t: f64) -> Self {
+        Self { pad, node, samples: VecDeque::new(), next_t: t, coarse: VecDeque::new(), bucket: None }
+    }
+
+    fn record(&mut self, t: f64, v: f64) {
+        let s = [t as f32, v as f32];
+        if t >= self.next_t {
+            self.samples.push_back(s);
+            if self.samples.len() > PROBE_CAP {
+                self.samples.pop_front();
+            }
+            self.next_t = t + PROBE_DT;
+        }
+        match &mut self.bucket {
+            Some((start, lo, hi)) if t - *start < PROBE_COARSE_DT => {
+                if s[1] < lo[1] {
+                    *lo = s;
+                }
+                if s[1] > hi[1] {
+                    *hi = s;
+                }
+            }
+            _ => {
+                if let Some((_, lo, hi)) = self.bucket.take() {
+                    let (a, b) = if lo[0] <= hi[0] { (lo, hi) } else { (hi, lo) };
+                    self.coarse.push_back(a);
+                    if b != a {
+                        self.coarse.push_back(b);
+                    }
+                    while self.coarse.len() > PROBE_COARSE_CAP {
+                        self.coarse.pop_front();
+                    }
+                }
+                self.bucket = Some((t, s, s));
+            }
+        }
+    }
+
+    /// Coarse history older than the fine buffer, followed by the fine buffer.
+    fn trace(&self) -> Vec<[f32; 2]> {
+        let first_fine = self.samples.front().map_or(f32::MAX, |p| p[0]);
+        let mut out: Vec<[f32; 2]> = self.coarse.iter().filter(|p| p[0] < first_fine).copied().collect();
+        out.extend(self.samples.iter().copied());
+        out
+    }
+}
+
+/// A running simulation of one project (single threaded core, see [`crate::worker`] for
+/// the threaded wrapper).
+pub struct SimRuntime {
+    pub sim: Simulator,
+    pub layout: Arc<Layout>,
+    parts: Vec<netlist::PartModel>,
+    mcus: Vec<McuRt>,
+    oleds: Vec<OledRt>,
+    leds: Vec<LedRt>,
+    pressed: HashSet<Id>,
+    mech: Option<Mechanics>,
+    probes: Vec<Probe>,
+    pub error: Option<String>,
+    /// Non-fatal solver notes (recoveries) shown in the warnings panel.
+    pub notes: Vec<String>,
+    recoveries: Vec<f64>,
+    quantum: f64,
+    min_edge: f64,
+    max_step: f64,
+    next_lazy: f64,
+    avg_window: f64,
+    last_steps: u64,
+    newton_mark: u64,
+    mark_time: f64,
+}
+
+fn to_engine(d: cs_avr::PinDrive) -> PinDrive {
+    match d {
+        cs_avr::PinDrive::Input => PinDrive::Input,
+        cs_avr::PinDrive::InputPullUp => PinDrive::InputPullUp,
+        cs_avr::PinDrive::OutputHigh => PinDrive::OutputHigh,
+        cs_avr::PinDrive::OutputLow => PinDrive::OutputLow,
+    }
+}
+
+impl SimRuntime {
+    pub fn new(project: &Project, lib: &Library, firmware: &FirmwareStore) -> Self {
+        let nl = netlist::build(project, lib);
+        let mut warnings = nl.warnings.clone();
+
+        // Devices attached to each node (to know which MCU pins drive real loads).
+        let mut node_load: HashMap<NodeId, usize> = HashMap::new();
+        for d in nl.circuit.devices() {
+            for &t in d.terminals() {
+                *node_load.entry(t).or_default() += 1;
+            }
+        }
+        let device_count = nl.circuit.devices().len();
+        let options = SimulatorOptions::default();
+        let mut sim = Simulator::new(nl.circuit, options);
+
+        let mut mcus = Vec::new();
+        let mut oleds = Vec::new();
+        let mut leds = Vec::new();
+        let mut mech: Option<Mechanics> = None;
+        let mut mech_jobs: Vec<(Id, DeviceId, u8)> = Vec::new();
+
+        for pm in &nl.parts {
+            for b in &pm.bindings {
+                match b {
+                    Binding::Mcu { kind, bank, pins, vcc, gnd } => {
+                        let mut mcu = Mcu::new(*kind);
+                        let fw_name = pm.params.s("firmware").to_string();
+                        let (mut fw, mut fw_err) = (None, None);
+                        if !fw_name.is_empty() && fw_name != "(none)" {
+                            match firmware.load(&fw_name).and_then(|t| mcu.load_hex(&t).map_err(|e| format!("{fw_name}: {e:?}"))) {
+                                Ok(_) => fw = Some(fw_name.clone()),
+                                Err(e) => {
+                                    warnings.push(format!("{}: {e}", pm.refdes));
+                                    fw_err = Some(e);
+                                }
+                            }
+                        }
+                        let nodes: Vec<NodeId> = {
+                            let bank_dev = sim.device::<DigitalIoBank>(*bank).expect("bank");
+                            (0..pins.len()).map(|i| bank_dev.pin_node(i)).collect()
+                        };
+                        let lazy = nodes.iter().map(|n| node_load.get(n).copied().unwrap_or(0) <= 1).collect();
+                        let all_pins: Vec<u8> = (0..32u8).filter(|p| mcu.pin_exists(*p)).collect();
+                        let unbound: Vec<u8> = all_pins.into_iter().filter(|p| !pins.contains(p)).collect();
+                        mcus.push(McuRt {
+                            part: pm.part,
+                            mcu,
+                            bank: *bank,
+                            pins: pins.clone(),
+                            unbound_v: vec![-1.0; unbound.len()],
+                            unbound,
+                            last_pin_v: vec![f64::NAN; nodes.len()],
+                            applied: vec![PinDrive::Input; nodes.len()],
+                            nodes,
+                            gnd: *gnd,
+                            vcc: *vcc,
+                            lazy,
+                            last_vcc: -1.0,
+                            serial: String::new(),
+                            firmware: fw,
+                            firmware_error: fw_err,
+                            instr_mark: 0,
+                        });
+                    }
+                    Binding::Oled { vcc, gnd, address, height, load, .. } => {
+                        let handle: Ssd1306Handle = Arc::new(Mutex::new(Ssd1306::new(*address, *height)));
+                        let c = pm.params.s("color");
+                        oleds.push(OledRt { part: pm.part, handle, vcc: *vcc, gnd: *gnd, load: *load, powered: false, color: cs_library::parts::oled_color(if c == "Yellow/Blue" { "Blue" } else { c }), dual: c == "Yellow/Blue" });
+                    }
+                    Binding::Led { device, color, nominal_current } => {
+                        leds.push(LedRt { part: pm.part, device: *device, color: *color, nominal: *nominal_current, current: 0.0, charge: 0.0 });
+                    }
+                    Binding::Motor { device } => mech_jobs.push((pm.part, *device, 0)),
+                    Binding::Servo { device } => mech_jobs.push((pm.part, *device, 1)),
+                    Binding::Esc { device } => mech_jobs.push((pm.part, *device, 2)),
+                    _ => {}
+                }
+            }
+        }
+
+        // I²C wiring: attach each display to the microcontroller whose pins reach its
+        // SDA/SCL nets (hardware TWI when the pins match, otherwise a bit-bang decoder).
+        for pm in &nl.parts {
+            for b in &pm.bindings {
+                let Binding::Oled { sda, scl, .. } = b else { continue };
+                let Some(oled) = oleds.iter().find(|o| o.part == pm.part) else { continue };
+                let mut attached = false;
+                for m in mcus.iter_mut() {
+                    let si = m.nodes.iter().position(|n| n == sda);
+                    let ci = m.nodes.iter().position(|n| n == scl);
+                    if let (Some(si), Some(ci)) = (si, ci) {
+                        let (sp, cp) = (m.pins[si], m.pins[ci]);
+                        if m.mcu.twi_pins() != Some((sp, cp)) {
+                            m.mcu.add_bitbang_bus(sp, cp);
+                        }
+                        m.mcu.attach_i2c_slave(Box::new(SharedSsd1306(oled.handle.clone())));
+                        m.lazy[si] = true;
+                        m.lazy[ci] = true;
+                        attached = true;
+                        break;
+                    }
+                }
+                if !attached {
+                    warnings.push(format!("{}: SDA/SCL not connected to a microcontroller", pm.refdes));
+                }
+            }
+        }
+
+        if !mech_jobs.is_empty() {
+            match Mechanics::new() {
+                Ok(mut m) => {
+                    for (part, dev, kind) in mech_jobs {
+                        let r = match kind {
+                            0 => m.add_dc_motor(&mut sim, part, dev),
+                            1 => m.add_servo(&mut sim, part, dev),
+                            _ => m.add_esc(&mut sim, part, dev),
+                        };
+                        if let Err(e) = r {
+                            warnings.push(format!("Box3D: {e}"));
+                        }
+                    }
+                    mech = Some(m);
+                }
+                Err(e) => warnings.push(format!("Box3D unavailable ({e}); motors use the built-in integrator")),
+            }
+        }
+
+        let settings = &project.settings;
+        let layout = Arc::new(Layout { nets: nl.nets, pad_net: nl.pad_net, pad_node: nl.pad_node, warnings, unknowns: sim.unknown_count(), device_count });
+        Self {
+            sim,
+            layout,
+            parts: nl.parts,
+            mcus,
+            oleds,
+            leds,
+            pressed: HashSet::new(),
+            mech,
+            probes: Vec::new(),
+            error: None,
+            notes: Vec::new(),
+            recoveries: Vec::new(),
+            quantum: settings.mcu_quantum.clamp(1e-6, 1e-3),
+            min_edge: settings.min_edge_step.clamp(0.0, 100e-6),
+            max_step: settings.max_step.clamp(1e-7, 1e-3),
+            next_lazy: 0.0,
+            avg_window: 0.0,
+            last_steps: u64::MAX,
+            newton_mark: 0,
+            mark_time: 0.0,
+        }
+    }
+
+    pub fn time(&self) -> f64 {
+        self.sim.time()
+    }
+
+    pub fn has_mcu(&self) -> bool {
+        !self.mcus.is_empty()
+    }
+
+    /// Advance the whole system by `dt` seconds of simulated time.
+    pub fn advance(&mut self, dt: f64) {
+        if self.error.is_some() {
+            return;
+        }
+        let t_end = self.sim.time() + dt;
+        let quantum = if self.mcus.is_empty() { self.max_step.max(20e-6) } else { self.quantum };
+        while self.sim.time() < t_end - 1e-12 {
+            let t = self.sim.time();
+            let target = (t + quantum).min(t_end);
+            self.feed_mcus();
+            let mut t_next = target;
+            for m in self.mcus.iter_mut() {
+                loop {
+                    let mt = m.local_time();
+                    if mt >= target - 1e-12 {
+                        break;
+                    }
+                    let cycles = ((target - mt) * f64::from(m.mcu.f_cpu)).ceil().max(1.0) as u64;
+                    if m.mcu.run(cycles) == StopReason::CyclesDone {
+                        break;
+                    }
+                    let te = m.local_time();
+                    let drives = m.mcu.drives();
+                    let edge = m.pins.iter().enumerate().any(|(i, p)| !m.lazy[i] && to_engine(drives[*p as usize]) != m.applied[i]);
+                    if edge && te >= t + self.min_edge {
+                        t_next = t_next.min(te);
+                        break;
+                    }
+                }
+            }
+            if let Err(e) = self.sim.advance_to(t_next, self.max_step) {
+                // Recover by re-initialising from the DC operating point (keeps the
+                // simulation alive after a hard discontinuity); give up if it repeats.
+                let t_fail = self.sim.time();
+                self.recoveries.retain(|t| t_fail - *t < 1.0);
+                self.recoveries.push(t_fail);
+                let ok = self.recoveries.len() <= 3 && self.sim.dc_operating_point().is_ok();
+                if !ok {
+                    self.error = Some(e.to_string());
+                    return;
+                }
+                self.notes.push(format!("t = {t_fail:.6} s: {e}; re-initialised from the DC operating point"));
+                continue;
+            }
+            let h = t_next - t;
+            self.apply_drives(t_next);
+            if let Some(mech) = self.mech.as_mut() {
+                if let Err(e) = mech.advance(&mut self.sim, h) {
+                    self.error = Some(format!("Box3D: {e}"));
+                    return;
+                }
+            }
+            self.accumulate(h);
+        }
+    }
+
+    fn feed_mcus(&mut self) {
+        let sol = self.sim.solution();
+        for m in self.mcus.iter_mut() {
+            let vg = sol.voltage(m.gnd);
+            let vcc = sol.voltage(m.vcc) - vg;
+            if (vcc - m.last_vcc).abs() > 0.01 {
+                m.mcu.set_supply_voltage(vcc);
+                m.last_vcc = vcc;
+            }
+            for i in 0..m.nodes.len() {
+                let v = sol.voltage(m.nodes[i]) - vg;
+                if !((v - m.last_pin_v[i]).abs() < 1e-3) {
+                    m.mcu.set_pin_voltage(m.pins[i], v);
+                    m.last_pin_v[i] = v;
+                }
+            }
+            // Unconnected pins read their own drive (pull-up -> high, else low).
+            for k in 0..m.unbound.len() {
+                let p = m.unbound[k];
+                let v = match m.mcu.drives()[p as usize] {
+                    cs_avr::PinDrive::InputPullUp | cs_avr::PinDrive::OutputHigh => vcc.max(0.0),
+                    _ => 0.0,
+                };
+                if (v - m.unbound_v[k]).abs() > 0.05 {
+                    m.mcu.set_pin_voltage(p, v);
+                    m.unbound_v[k] = v;
+                }
+            }
+        }
+        for o in self.oleds.iter_mut() {
+            let v = sol.voltage(o.vcc) - sol.voltage(o.gnd);
+            let on = v > 2.6;
+            if on != o.powered {
+                o.powered = on;
+                o.handle.lock().unwrap().set_powered(on);
+            }
+        }
+    }
+
+    fn apply_drives(&mut self, now: f64) {
+        let lazy_due = now >= self.next_lazy;
+        if lazy_due {
+            self.next_lazy = now + LAZY_PERIOD;
+        }
+        for k in 0..self.mcus.len() {
+            let mut changes: Vec<(usize, PinDrive)> = Vec::new();
+            {
+                let m = &self.mcus[k];
+                let drives = m.mcu.drives();
+                for (i, p) in m.pins.iter().enumerate() {
+                    let d = to_engine(drives[*p as usize]);
+                    if d != m.applied[i] && (!m.lazy[i] || lazy_due) {
+                        changes.push((i, d));
+                    }
+                }
+            }
+            if changes.is_empty() {
+                continue;
+            }
+            let bank_id = self.mcus[k].bank;
+            if let Some(bank) = self.sim.device_mut::<DigitalIoBank>(bank_id) {
+                for (i, d) in &changes {
+                    bank.set_drive(*i, *d);
+                }
+            }
+            for (i, d) in changes {
+                self.mcus[k].applied[i] = d;
+            }
+        }
+    }
+
+    fn accumulate(&mut self, h: f64) {
+        let steps = self.sim.accepted_steps;
+        if steps != self.last_steps {
+            self.last_steps = steps;
+            for l in self.leds.iter_mut() {
+                l.current = self.sim.report(l.device).terminal_currents.first().copied().unwrap_or(0.0).max(0.0);
+            }
+        }
+        for l in self.leds.iter_mut() {
+            l.charge += l.current * h;
+        }
+        self.avg_window += h;
+        let t = self.sim.time();
+        for p in self.probes.iter_mut() {
+            let v = p.node.map_or(0.0, |n| self.sim.voltage(n));
+            p.record(t, v);
+        }
+    }
+
+    // -------------------------------------------------------------------------------
+    // Interaction
+    // -------------------------------------------------------------------------------
+
+    /// Apply a live parameter change (knob, slider, set-point) without rebuilding.
+    pub fn set_live_param(&mut self, part: Id, key: &str, value: &ParamValue) {
+        let Some(pm) = self.parts.iter_mut().find(|p| p.part == part) else { return };
+        pm.params.insert(key.to_string(), value.clone());
+        let params = pm.params.clone();
+        for b in pm.bindings.clone() {
+            match b {
+                Binding::Pot { device } => {
+                    if let Some(p) = self.sim.device_mut_smooth::<Potentiometer>(device) {
+                        p.position = (params.f("position") / 100.0).clamp(0.0, 1.0);
+                    }
+                }
+                Binding::VariableResistor { device, curve } => {
+                    let control = match curve {
+                        cs_library::ResistanceCurve::Ldr { .. } => params.f("lux"),
+                        cs_library::ResistanceCurve::Ntc { .. } => params.f("temp"),
+                    };
+                    if let Some(r) = self.sim.device_mut_smooth::<Resistor>(device) {
+                        r.resistance = curve.resistance(control);
+                    }
+                }
+                Binding::BenchSupply { device } => {
+                    if let Some(s) = self.sim.device_mut::<BenchSupply>(device) {
+                        if params.contains_key("voltage") {
+                            s.voltage = params.f("voltage");
+                        }
+                        if params.contains_key("vbus") {
+                            s.voltage = params.f("vbus");
+                        }
+                        if params.contains_key("current") {
+                            s.current_limit = params.f("current").max(1e-3);
+                        }
+                        for k in ["on", "plugged"] {
+                            if params.contains_key(k) {
+                                s.enabled = params.b(k);
+                            }
+                        }
+                    }
+                }
+                Binding::Spdt { a, b } => {
+                    let pos = params.b("position");
+                    if let Some(s) = self.sim.device_mut::<Switch>(a) {
+                        s.closed = !pos;
+                    }
+                    if let Some(s) = self.sim.device_mut::<Switch>(b) {
+                        s.closed = pos;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Momentary interaction (push buttons).
+    pub fn set_pressed(&mut self, part: Id, pressed: bool) {
+        if pressed {
+            self.pressed.insert(part);
+        } else {
+            self.pressed.remove(&part);
+        }
+        let Some(pm) = self.parts.iter().find(|p| p.part == part) else { return };
+        for b in pm.bindings.clone() {
+            if let Binding::Switch { device } = b {
+                if let Some(s) = self.sim.device_mut::<Switch>(device) {
+                    s.closed = pressed;
+                }
+            }
+        }
+    }
+
+    /// Bytes typed in the serial monitor for an MCU part.
+    pub fn send_serial(&mut self, part: Id, bytes: &[u8]) {
+        if let Some(m) = self.mcus.iter_mut().find(|m| m.part == part) {
+            m.mcu.send_serial(bytes);
+        }
+    }
+
+    pub fn set_probes(&mut self, pads: &[PadRef]) {
+        let t = self.sim.time();
+        self.probes = pads.iter().map(|p| Probe::new(p.clone(), self.layout.pad_node.get(p).copied(), t)).collect();
+    }
+
+    /// Display handle of an OLED part (for direct inspection in tests and tools).
+    pub fn display(&self, part: Id) -> Option<Ssd1306Handle> {
+        self.oleds.iter().find(|o| o.part == part).map(|o| o.handle.clone())
+    }
+
+    /// Serial output collected so far for an MCU part.
+    pub fn serial_log(&mut self, part: Id) -> String {
+        self.collect_serial();
+        self.mcus.iter().find(|m| m.part == part).map(|m| m.serial.clone()).unwrap_or_default()
+    }
+
+    pub fn mcu(&self, part: Id) -> Option<&Mcu> {
+        self.mcus.iter().find(|m| m.part == part).map(|m| &m.mcu)
+    }
+
+    pub fn pad_voltage(&self, pad: &PadRef) -> Option<f64> {
+        self.layout.pad_node.get(pad).map(|n| self.sim.voltage(*n))
+    }
+
+    fn collect_serial(&mut self) {
+        for m in self.mcus.iter_mut() {
+            let out = m.mcu.take_serial_output();
+            if !out.is_empty() {
+                m.serial.push_str(&String::from_utf8_lossy(&out));
+                if m.serial.len() > SERIAL_CAP {
+                    let mut cut = m.serial.len() - SERIAL_CAP * 3 / 4;
+                    while !m.serial.is_char_boundary(cut) {
+                        cut += 1;
+                    }
+                    m.serial.drain(..cut);
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------------
+    // Snapshot
+    // -------------------------------------------------------------------------------
+
+    /// Build the renderer snapshot and reset per-frame averages.
+    pub fn snapshot(&mut self, generation: u64, running: bool, realtime_factor: f64) -> Snapshot {
+        self.collect_serial();
+        self.update_oled_loads();
+        let sol = self.sim.solution().clone();
+        let mut snap = Snapshot {
+            generation,
+            time: self.sim.time(),
+            running,
+            realtime_factor,
+            error: self.error.clone(),
+            layout: self.layout.clone(),
+            voltages: (0..self.sim.circuit().node_count()).map(|n| sol.voltage(n)).collect(),
+            ..Default::default()
+        };
+        let window = self.avg_window.max(1e-12);
+        let dt_wall = (self.sim.time() - self.mark_time).max(1e-9);
+        snap.newton_per_second = (self.sim.newton_iterations - self.newton_mark) as f64 / dt_wall;
+        self.newton_mark = self.sim.newton_iterations;
+        let mut instr = 0u64;
+        for m in self.mcus.iter_mut() {
+            instr += m.mcu.instructions - m.instr_mark;
+            m.instr_mark = m.mcu.instructions;
+        }
+        snap.mcu_mips = instr as f64 / dt_wall / 1e6;
+        self.mark_time = self.sim.time();
+
+        for l in self.leds.iter_mut() {
+            let avg = if self.avg_window > 0.0 { l.charge / window } else { l.current };
+            l.charge = 0.0;
+            let st = snap.parts.entry(l.part).or_default();
+            st.glow = (avg / l.nominal) as f32;
+            st.glow_color = l.color;
+            st.readouts.push(("LED current (avg)".into(), format_si(avg, "A")));
+        }
+        self.avg_window = 0.0;
+
+        for pm in &self.parts {
+            let st = snap.parts.entry(pm.part).or_default();
+            st.actuated = self.pressed.contains(&pm.part);
+            for b in &pm.bindings {
+                match b {
+                    Binding::Rating { device, what, limit } => {
+                        let r = self.sim.report(*device);
+                        let t = self.sim.circuit().device(*device).terminals().to_vec();
+                        let (value, unit, label, exceeded) = match what {
+                            RatingKind::Power => (r.power, "W", "dissipation", r.power > *limit),
+                            RatingKind::Current => {
+                                let i = r.terminal_currents.first().copied().unwrap_or(0.0).abs();
+                                (i, "A", "current", i > *limit)
+                            }
+                            RatingKind::Voltage => {
+                                let v = (sol.voltage(t[0]) - sol.voltage(t[1])).abs();
+                                (v, "V", "voltage", v > *limit)
+                            }
+                            RatingKind::ReverseVoltage => {
+                                let v = sol.voltage(t[1]) - sol.voltage(t[0]);
+                                (v, "V", "reverse voltage", v > *limit)
+                            }
+                        };
+                        if exceeded {
+                            st.overload = true;
+                            snap.warnings.push((pm.part, format!("{} {label} {} exceeds rating {}", pm.refdes, format_si(value, unit), format_si(*limit, unit))));
+                        }
+                        if matches!(what, RatingKind::Power) {
+                            st.readouts.push(("Power".into(), format_si(value, "W")));
+                        }
+                    }
+                    Binding::Switch { device } => {
+                        if let Some(s) = self.sim.device::<Switch>(*device) {
+                            st.actuated = s.closed;
+                        }
+                    }
+                    Binding::Spdt { b, .. } => {
+                        if let Some(s) = self.sim.device::<Switch>(*b) {
+                            st.actuated = s.closed;
+                        }
+                    }
+                    Binding::Pot { device } => {
+                        if let Some(p) = self.sim.device::<Potentiometer>(*device) {
+                            st.angle = ((p.position - 0.5) * 300.0).to_radians() as f32;
+                            let t = p.terminals();
+                            st.readouts.push(("Wiper".into(), format_si(sol.voltage(t[1]), "V")));
+                        }
+                    }
+                    Binding::VariableResistor { device, .. } => {
+                        if let Some(r) = self.sim.device::<Resistor>(*device) {
+                            st.readouts.push(("Resistance".into(), format_si(r.resistance, "Ω")));
+                        }
+                    }
+                    Binding::BenchSupply { device } => {
+                        if let Some(s) = self.sim.device::<BenchSupply>(*device) {
+                            let r = self.sim.report(*device);
+                            let t = s.terminals();
+                            let v = sol.voltage(t[0]) - sol.voltage(t[1]);
+                            let i = -r.terminal_currents.first().copied().unwrap_or(0.0);
+                            st.actuated = s.enabled;
+                            st.readouts.push(("Output".into(), format!("{:.3} V", v)));
+                            st.readouts.push(("Current".into(), format_si(i, "A")));
+                            st.readouts.push(("Mode".into(), if !s.enabled { "off".into() } else if s.in_current_limit() { "CC (current limit)".into() } else { "CV".into() }));
+                        }
+                    }
+                    Binding::Source { device } => {
+                        let r = self.sim.report(*device);
+                        let i = -r.terminal_currents.first().copied().unwrap_or(0.0);
+                        let t = self.sim.circuit().device(*device).terminals();
+                        st.readouts.push(("Terminal voltage".into(), format!("{:.3} V", sol.voltage(t[0]) - sol.voltage(t[1]))));
+                        st.readouts.push(("Current".into(), format_si(i, "A")));
+                    }
+                    Binding::Motor { device } => {
+                        if let Some(m) = self.sim.device::<DcMotor>(*device) {
+                            st.angle = self.mech.as_ref().and_then(|x| x.rotor(pm.part)).map_or(m.angle, |r| r.angle) as f32;
+                            st.readouts.push(("Speed".into(), format!("{:.0} rpm", m.rpm())));
+                            st.readouts.push(("Current".into(), format_si(m.current(), "A")));
+                            st.readouts.push(("Torque".into(), format!("{:.2} mN·m", m.torque() * 1e3)));
+                        }
+                    }
+                    Binding::Servo { device } => {
+                        if let Some(s) = self.sim.device::<Servo>(*device) {
+                            st.angle = (s.angle_deg - 90.0).to_radians() as f32;
+                            st.readouts.push(("Angle".into(), format!("{:.1}°", s.angle_deg)));
+                            st.readouts.push(("Command".into(), format!("{:.1}°", s.target_deg)));
+                            if let Some(r) = self.mech.as_ref().and_then(|x| x.rotor(pm.part)) {
+                                st.readouts.push(("Motor torque".into(), format!("{:.3} N·m", r.torque.abs())));
+                            }
+                        }
+                    }
+                    Binding::Esc { device } => {
+                        if let Some(e) = self.sim.device::<EscMotor>(*device) {
+                            st.angle = self.mech.as_ref().and_then(|x| x.rotor(pm.part)).map_or(e.angle, |r| r.angle) as f32;
+                            st.readouts.push(("Speed".into(), format!("{:.0} rpm", e.rpm())));
+                            st.readouts.push(("Thrust".into(), format!("{:.0} g", e.thrust() / 9.81 * 1000.0)));
+                            st.readouts.push(("Throttle".into(), if e.armed { format!("{:.0} %", e.throttle * 100.0) } else { "disarmed".into() }));
+                            st.readouts.push(("Motor current".into(), format_si(e.motor_current(), "A")));
+                        }
+                    }
+                    Binding::Relay { device } => {
+                        if let Some(r) = self.sim.device::<Relay>(*device) {
+                            st.actuated = r.energized;
+                            st.readouts.push(("Contact".into(), if r.energized { "NO closed".into() } else { "NC closed".into() }));
+                        }
+                    }
+                    Binding::Buzzer { device, nominal_current } => {
+                        let i = self.sim.report(*device).terminal_currents.first().copied().unwrap_or(0.0);
+                        st.actuated = i > nominal_current * 0.3;
+                        st.readouts.push(("Current".into(), format_si(i, "A")));
+                    }
+                    Binding::Fuse { device } => {
+                        if let Some(f) = self.sim.device::<Fuse>(*device) {
+                            st.actuated = f.blown;
+                            st.readouts.push(("State".into(), if f.blown { "BLOWN".into() } else { "intact".into() }));
+                        }
+                    }
+                    Binding::Mcu { .. } | Binding::Oled { .. } | Binding::Led { .. } => {}
+                }
+            }
+        }
+
+        for m in &self.mcus {
+            let st = snap.parts.entry(m.part).or_default();
+            let state = if m.firmware.is_none() {
+                m.firmware_error.clone().unwrap_or_else(|| "no firmware".into())
+            } else if !m.mcu.is_running() {
+                "reset / brown-out".into()
+            } else if m.mcu.is_sleeping() {
+                "sleeping".into()
+            } else {
+                "running".into()
+            };
+            st.readouts.push(("State".into(), state));
+            st.readouts.push(("Vcc".into(), format!("{:.3} V", sol.voltage(m.vcc) - sol.voltage(m.gnd))));
+            st.readouts.push(("Clock".into(), format!("{:.1} MHz", f64::from(m.mcu.f_cpu) / 1e6)));
+            if let Some(f) = &m.firmware {
+                st.readouts.push(("Firmware".into(), f.clone()));
+            }
+            st.actuated = m.mcu.is_running();
+            snap.serial.insert(m.part, m.serial.clone());
+        }
+
+        for o in &self.oleds {
+            let d = o.handle.lock().unwrap();
+            let mut pixels = vec![0u8; d.width * d.height];
+            if d.is_lit() {
+                for y in 0..d.height {
+                    for x in 0..d.width {
+                        pixels[y * d.width + x] = u8::from(d.pixel(x, y));
+                    }
+                }
+            }
+            let st = snap.parts.entry(o.part).or_default();
+            st.readouts.push(("Display".into(), if d.is_lit() { "on".into() } else if o.powered { "off (not initialised)".into() } else { "unpowered".into() }));
+            st.readouts.push(("I²C bytes".into(), d.bytes_received.to_string()));
+            snap.displays.insert(
+                o.part,
+                DisplayFrame {
+                    width: d.width,
+                    height: d.height,
+                    lit: d.is_lit(),
+                    pixels,
+                    color: o.color,
+                    split_row: if o.dual { 16 } else { 0 },
+                    color_top: cs_library::parts::oled_color("Yellow/Blue"),
+                    contrast: d.contrast,
+                    version: d.version,
+                },
+            );
+        }
+
+        for n in self.notes.iter().rev().take(3) {
+            snap.warnings.push((0, n.clone()));
+        }
+        snap.probes = self.probes.iter().map(|p| (p.pad.clone(), p.trace())).collect();
+        snap
+    }
+
+    /// OLED supply current follows the number of lit pixels and the contrast setting.
+    fn update_oled_loads(&mut self) {
+        for o in &self.oleds {
+            let (lit, count, contrast) = {
+                let d = o.handle.lock().unwrap();
+                (d.is_lit(), d.lit_pixel_count(), d.contrast)
+            };
+            let full = 128.0 * 64.0;
+            let i = if !o.powered {
+                0.0
+            } else if lit {
+                2.2e-3 + count as f64 / full * 20e-3 * (0.25 + 0.75 * f64::from(contrast) / 255.0)
+            } else {
+                0.4e-3
+            };
+            let cur = self.sim.device::<SupplyLoad>(o.load).map_or(i, |l| l.current);
+            if (cur - i).abs() > 0.02 * i.max(1e-4) {
+                if let Some(l) = self.sim.device_mut_smooth::<SupplyLoad>(o.load) {
+                    l.current = i.max(1e-6);
+                }
+            }
+        }
+    }
+}
+
+/// Supported microcontrollers (for UI lists).
+pub fn mcu_label(kind: McuKind) -> &'static str {
+    match kind {
+        McuKind::Atmega328p => "ATmega328P",
+        McuKind::Attiny85 => "ATtiny85",
+    }
+}

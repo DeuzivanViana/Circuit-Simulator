@@ -250,15 +250,17 @@ impl BenchSupply {
     pub fn in_current_limit(&self) -> bool {
         self.cc_mode
     }
-    fn output_current_at(&self, v_out: f64) -> f64 {
-        if !self.enabled {
-            return 0.0;
-        }
-        if self.cc_mode {
-            self.current_limit
-        } else {
-            (self.voltage - v_out) / self.r_out
-        }
+    /// Output current and its derivative versus output voltage. The CV line
+    /// `(Vset - V)/Rout` is smoothly clipped at the current limit (a soft minimum), which
+    /// gives Newton-Raphson a continuous, monotonic characteristic instead of a mode
+    /// switch that can chatter between iterations.
+    fn characteristic(&self, v: f64, source_factor: f64) -> (f64, f64) {
+        let g = 1.0 / self.r_out;
+        let ilim = self.current_limit * source_factor;
+        let i_cv = (self.voltage * source_factor - v) * g;
+        let w = (self.current_limit * 2e-3).max(1e-5);
+        let (sp, dsp) = crate::devices::behavioral::softplus(i_cv - ilim, w);
+        (i_cv - sp, -g * (1.0 - dsp))
     }
 }
 
@@ -279,29 +281,17 @@ impl Device for BenchSupply {
             return;
         }
         let v = s.v(p) - s.v(n);
-        let vset = self.voltage * s.source_factor();
-        // CV <-> CC hand-over with hysteresis to avoid chattering.
-        let i_cv = (vset - v) / self.r_out;
-        if !self.cc_mode && i_cv > self.current_limit * 1.0005 {
-            self.cc_mode = true;
-            s.flag_state_change();
-        } else if self.cc_mode && v > vset {
-            self.cc_mode = false;
-            s.flag_state_change();
-        }
-        if self.cc_mode {
-            // Current source with a tiny conductance for stability.
-            s.conductance(p, n, 1e-6);
-            s.current(n, p, self.current_limit * s.source_factor());
-        } else {
-            let g = 1.0 / self.r_out;
-            s.conductance(p, n, g);
-            s.current(n, p, vset * g);
-        }
+        let (i_out, di_dv) = self.characteristic(v, s.source_factor());
+        // Current through the device from p to n is -i_out.
+        s.nonlinear_current(p, n, v, -i_out, -di_dv + 1e-9);
+    }
+    fn accept(&mut self, info: &AcceptInfo) {
+        let v = info.v(self.nodes[0]) - info.v(self.nodes[1]);
+        self.cc_mode = self.enabled && (self.voltage - v) / self.r_out > self.current_limit * 0.995;
     }
     fn report(&self, sol: &Solution) -> DeviceReport {
         let v = sol.voltage(self.nodes[0]) - sol.voltage(self.nodes[1]);
-        let i_out = if self.cc_mode && self.enabled { self.current_limit - v * 1e-6 } else { self.output_current_at(v) };
+        let i_out = if self.enabled { self.characteristic(v, 1.0).0 } else { -v * 1e-9 };
         let mut r = report_from_currents(sol, &self.nodes, vec![-i_out, i_out]);
         r.extra.push(("cc_mode", f64::from(u8::from(self.cc_mode))));
         r.extra.push(("output_current", i_out));

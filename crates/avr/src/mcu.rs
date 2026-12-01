@@ -265,8 +265,9 @@ impl Mcu {
             self.reset();
         } else if !ok && !self.in_reset {
             self.in_reset = true;
-            self.update_pins();
         }
+        // The RESET pull-up follows VCC even while the chip is held in reset.
+        self.update_pins();
     }
 
     pub fn supply_voltage(&self) -> f64 {

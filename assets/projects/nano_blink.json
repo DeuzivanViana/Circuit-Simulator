@@ -1,0 +1,1621 @@
+{
+  "name": "Arduino Nano blink",
+  "description": "Blink with Serial output at 9600 baud.",
+  "boards": [
+    {
+      "id": 1,
+      "name": "Arduino Nano (ATmega328P)",
+      "position": [
+        0.0,
+        0.0,
+        3.0
+      ],
+      "rotation_deg": 0.0,
+      "size": [
+        43.2,
+        18.0
+      ],
+      "thickness": 1.6,
+      "mask": "Blue",
+      "corner_radius": 1.0,
+      "holes": [],
+      "copper_oz": 1.0
+    }
+  ],
+  "parts": [
+    {
+      "id": 2,
+      "def": "pin_header",
+      "refdes": "J1",
+      "params": {
+        "gender": {
+          "Choice": "Male"
+        },
+        "labels": {
+          "Choice": "D1/TX,D0/RX,RST,GND,D2,D3,D4,D5,D6,D7,D8,D9,D10,D11,D12"
+        },
+        "pins": {
+          "Number": 15.0
+        },
+        "rows": {
+          "Choice": "1"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          0.0,
+          -7.62,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 3,
+      "def": "pin_header",
+      "refdes": "J2",
+      "params": {
+        "gender": {
+          "Choice": "Male"
+        },
+        "labels": {
+          "Choice": "D13,3V3,AREF,A0,A1,A2,A3,A4,A5,A6,A7,5V,RST,GND,VIN"
+        },
+        "pins": {
+          "Number": 15.0
+        },
+        "rows": {
+          "Choice": "1"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          0.0,
+          7.62,
+          0.0
+        ],
+        "rotation_deg": 180.0
+      }
+    },
+    {
+      "id": 4,
+      "def": "atmega328p",
+      "refdes": "U1",
+      "params": {
+        "firmware": {
+          "Choice": "nano_blink.hex"
+        },
+        "package": {
+          "Choice": "TQFP-32"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "rotation_deg": 45.0
+      }
+    },
+    {
+      "id": 5,
+      "def": "usb_micro",
+      "refdes": "J3",
+      "params": {
+        "plugged": {
+          "Bool": true
+        },
+        "vbus": {
+          "Number": 5.0
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          19.6,
+          0.0,
+          0.0
+        ],
+        "rotation_deg": -90.0
+      }
+    },
+    {
+      "id": 6,
+      "def": "diode",
+      "refdes": "D1",
+      "params": {
+        "package": {
+          "Choice": "SMD"
+        },
+        "part": {
+          "Choice": "1N5819"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          14.5,
+          -3.6,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 7,
+      "def": "push_button",
+      "refdes": "SW1",
+      "params": {
+        "size": {
+          "Choice": "6x6 THT"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          12.0,
+          2.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 8,
+      "def": "crystal",
+      "refdes": "Y1",
+      "params": {
+        "freq": {
+          "Choice": "16MHz"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          -9.5,
+          0.0,
+          0.0
+        ],
+        "rotation_deg": 90.0
+      }
+    },
+    {
+      "id": 9,
+      "def": "capacitor_ceramic",
+      "refdes": "C1",
+      "params": {
+        "dielectric": {
+          "Choice": "C0G"
+        },
+        "package": {
+          "Choice": "0603"
+        },
+        "value": {
+          "Number": 2.2e-11
+        },
+        "voltage": {
+          "Choice": "50V"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          -6.5,
+          4.2,
+          0.0
+        ],
+        "rotation_deg": 90.0
+      }
+    },
+    {
+      "id": 10,
+      "def": "capacitor_ceramic",
+      "refdes": "C2",
+      "params": {
+        "dielectric": {
+          "Choice": "C0G"
+        },
+        "package": {
+          "Choice": "0603"
+        },
+        "value": {
+          "Number": 2.2e-11
+        },
+        "voltage": {
+          "Choice": "50V"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          -6.5,
+          -4.2,
+          0.0
+        ],
+        "rotation_deg": 90.0
+      }
+    },
+    {
+      "id": 11,
+      "def": "regulator",
+      "refdes": "U2",
+      "params": {
+        "part": {
+          "Choice": "AMS1117-5.0"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          -16.5,
+          0.0,
+          0.0
+        ],
+        "rotation_deg": 90.0
+      }
+    },
+    {
+      "id": 12,
+      "def": "capacitor_ceramic",
+      "refdes": "C3",
+      "params": {
+        "dielectric": {
+          "Choice": "X5R"
+        },
+        "package": {
+          "Choice": "0805"
+        },
+        "value": {
+          "Number": 0.00001
+        },
+        "voltage": {
+          "Choice": "50V"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          -13.0,
+          -4.5,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 13,
+      "def": "capacitor_ceramic",
+      "refdes": "C4",
+      "params": {
+        "dielectric": {
+          "Choice": "X5R"
+        },
+        "package": {
+          "Choice": "0805"
+        },
+        "value": {
+          "Number": 0.00001
+        },
+        "voltage": {
+          "Choice": "50V"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          -13.0,
+          4.5,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 14,
+      "def": "capacitor_ceramic",
+      "refdes": "C5",
+      "params": {
+        "dielectric": {
+          "Choice": "X7R"
+        },
+        "package": {
+          "Choice": "0603"
+        },
+        "value": {
+          "Number": 1e-7
+        },
+        "voltage": {
+          "Choice": "50V"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          6.8,
+          -4.6,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 15,
+      "def": "capacitor_ceramic",
+      "refdes": "C6",
+      "params": {
+        "dielectric": {
+          "Choice": "X7R"
+        },
+        "package": {
+          "Choice": "0603"
+        },
+        "value": {
+          "Number": 1e-7
+        },
+        "voltage": {
+          "Choice": "50V"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          -4.5,
+          -5.4,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 16,
+      "def": "resistor",
+      "refdes": "R1",
+      "params": {
+        "package": {
+          "Choice": "0603"
+        },
+        "tolerance": {
+          "Choice": "5%"
+        },
+        "value": {
+          "Number": 10000.0
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          8.0,
+          5.3,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 17,
+      "def": "resistor",
+      "refdes": "R2",
+      "params": {
+        "package": {
+          "Choice": "0603"
+        },
+        "tolerance": {
+          "Choice": "5%"
+        },
+        "value": {
+          "Number": 1000.0
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          17.0,
+          4.6,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 18,
+      "def": "led",
+      "refdes": "LED1",
+      "params": {
+        "color": {
+          "Choice": "Yellow"
+        },
+        "package": {
+          "Choice": "0603"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          17.0,
+          2.9,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 19,
+      "def": "resistor",
+      "refdes": "R3",
+      "params": {
+        "package": {
+          "Choice": "0603"
+        },
+        "tolerance": {
+          "Choice": "5%"
+        },
+        "value": {
+          "Number": 1000.0
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          8.5,
+          -5.8,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 20,
+      "def": "led",
+      "refdes": "LED2",
+      "params": {
+        "color": {
+          "Choice": "Blue"
+        },
+        "package": {
+          "Choice": "0603"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          11.5,
+          -5.8,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    }
+  ],
+  "traces": [
+    {
+      "board": 1,
+      "a": {
+        "part": 2,
+        "pad": "1"
+      },
+      "b": {
+        "part": 4,
+        "pad": "31"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          -3.596194,
+          -7.62
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 2,
+        "pad": "2"
+      },
+      "b": {
+        "part": 4,
+        "pad": "30"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          -3.0305085,
+          -7.62
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 2,
+        "pad": "5"
+      },
+      "b": {
+        "part": 4,
+        "pad": "32"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          -7.619999,
+          1.2020814
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 2,
+        "pad": "6"
+      },
+      "b": {
+        "part": 4,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          -5.08,
+          -1.2020814
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 2,
+        "pad": "7"
+      },
+      "b": {
+        "part": 4,
+        "pad": "2"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          -2.539999,
+          -1.7677668
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 2,
+        "pad": "8"
+      },
+      "b": {
+        "part": 4,
+        "pad": "9"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          0.0,
+          -5.1618795
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 2,
+        "pad": "9"
+      },
+      "b": {
+        "part": 4,
+        "pad": "10"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          2.540001,
+          -4.596194
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 2,
+        "pad": "10"
+      },
+      "b": {
+        "part": 4,
+        "pad": "11"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          5.08,
+          -4.0305085
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 2,
+        "pad": "11"
+      },
+      "b": {
+        "part": 4,
+        "pad": "12"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          7.620001,
+          -3.464823
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 2,
+        "pad": "12"
+      },
+      "b": {
+        "part": 4,
+        "pad": "13"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          4.4648232,
+          -7.62
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 2,
+        "pad": "13"
+      },
+      "b": {
+        "part": 4,
+        "pad": "14"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          5.0305085,
+          -7.62
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 2,
+        "pad": "14"
+      },
+      "b": {
+        "part": 4,
+        "pad": "15"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          5.5961943,
+          -7.62
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 2,
+        "pad": "15"
+      },
+      "b": {
+        "part": 4,
+        "pad": "16"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          6.1618795,
+          -7.62
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 3,
+        "pad": "1"
+      },
+      "b": {
+        "part": 4,
+        "pad": "17"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          6.161879,
+          7.6200013
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 3,
+        "pad": "3"
+      },
+      "b": {
+        "part": 4,
+        "pad": "20"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          4.464823,
+          7.620001
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 3,
+        "pad": "4"
+      },
+      "b": {
+        "part": 4,
+        "pad": "23"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          2.7677665,
+          7.620001
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 3,
+        "pad": "5"
+      },
+      "b": {
+        "part": 4,
+        "pad": "24"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          2.2020812,
+          7.6200004
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 3,
+        "pad": "6"
+      },
+      "b": {
+        "part": 4,
+        "pad": "25"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          -0.20208144,
+          7.6200004
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 3,
+        "pad": "7"
+      },
+      "b": {
+        "part": 4,
+        "pad": "26"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          -0.7677667,
+          7.62
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 3,
+        "pad": "8"
+      },
+      "b": {
+        "part": 4,
+        "pad": "27"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          0.0,
+          4.0305085
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 3,
+        "pad": "9"
+      },
+      "b": {
+        "part": 4,
+        "pad": "28"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          -2.540001,
+          3.464823
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 3,
+        "pad": "10"
+      },
+      "b": {
+        "part": 4,
+        "pad": "19"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          5.030508,
+          7.6199994
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 3,
+        "pad": "11"
+      },
+      "b": {
+        "part": 4,
+        "pad": "22"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          3.333452,
+          7.6199994
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 5,
+        "pad": "1"
+      },
+      "b": {
+        "part": 6,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          11.5,
+          1.2999998
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 6,
+        "pad": "2"
+      },
+      "b": {
+        "part": 3,
+        "pad": "12"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -10.16,
+          -3.6
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 3,
+        "pad": "12"
+      },
+      "b": {
+        "part": 11,
+        "pad": "2"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -10.16,
+          1.3769088e-7
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 11,
+        "pad": "2"
+      },
+      "b": {
+        "part": 13,
+        "pad": "1"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -13.35,
+          4.5
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 13,
+        "pad": "1"
+      },
+      "b": {
+        "part": 4,
+        "pad": "4"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -2.464823,
+          4.5
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 4,
+        "pad": "4"
+      },
+      "b": {
+        "part": 4,
+        "pad": "6"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -2.464823,
+          -4.0305085
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 4,
+        "pad": "6"
+      },
+      "b": {
+        "part": 4,
+        "pad": "18"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          5.596194,
+          -4.0305085
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 4,
+        "pad": "18"
+      },
+      "b": {
+        "part": 14,
+        "pad": "1"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          5.596194,
+          -4.6
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 14,
+        "pad": "1"
+      },
+      "b": {
+        "part": 15,
+        "pad": "1"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -5.3,
+          -4.6
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 15,
+        "pad": "1"
+      },
+      "b": {
+        "part": 16,
+        "pad": "1"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          7.2,
+          -5.4
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 16,
+        "pad": "1"
+      },
+      "b": {
+        "part": 19,
+        "pad": "1"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          7.2,
+          -5.8
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 3,
+        "pad": "15"
+      },
+      "b": {
+        "part": 11,
+        "pad": "3"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -17.779999,
+          2.3000002
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 11,
+        "pad": "3"
+      },
+      "b": {
+        "part": 12,
+        "pad": "1"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -13.35,
+          -4.5
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 5,
+        "pad": "5"
+      },
+      "b": {
+        "part": 2,
+        "pad": "4"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -10.16,
+          -1.3000001
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 2,
+        "pad": "4"
+      },
+      "b": {
+        "part": 3,
+        "pad": "14"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -10.16,
+          7.6199985
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 3,
+        "pad": "14"
+      },
+      "b": {
+        "part": 11,
+        "pad": "1"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -15.240002,
+          -2.2999997
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 11,
+        "pad": "1"
+      },
+      "b": {
+        "part": 12,
+        "pad": "2"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -13.35,
+          -4.5
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 12,
+        "pad": "2"
+      },
+      "b": {
+        "part": 13,
+        "pad": "2"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -12.05,
+          4.5
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 13,
+        "pad": "2"
+      },
+      "b": {
+        "part": 4,
+        "pad": "3"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -3.0305085,
+          4.5
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 4,
+        "pad": "3"
+      },
+      "b": {
+        "part": 4,
+        "pad": "5"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -3.0305085,
+          -3.4648232
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 4,
+        "pad": "5"
+      },
+      "b": {
+        "part": 4,
+        "pad": "21"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -1.8991376,
+          3.4648232
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 4,
+        "pad": "21"
+      },
+      "b": {
+        "part": 14,
+        "pad": "2"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          3.8991373,
+          -4.6
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 14,
+        "pad": "2"
+      },
+      "b": {
+        "part": 15,
+        "pad": "2"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -3.7,
+          -4.6
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 15,
+        "pad": "2"
+      },
+      "b": {
+        "part": 9,
+        "pad": "2"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -3.7,
+          5.0
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 9,
+        "pad": "2"
+      },
+      "b": {
+        "part": 10,
+        "pad": "2"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -6.5,
+          -3.3999999
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 10,
+        "pad": "2"
+      },
+      "b": {
+        "part": 7,
+        "pad": "3"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          8.75,
+          -3.3999999
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 7,
+        "pad": "3"
+      },
+      "b": {
+        "part": 18,
+        "pad": "2"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          17.8,
+          4.25
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 18,
+        "pad": "2"
+      },
+      "b": {
+        "part": 20,
+        "pad": "2"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          17.8,
+          -5.8
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 4,
+        "pad": "29"
+      },
+      "b": {
+        "part": 16,
+        "pad": "2"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          8.8,
+          2.8991375
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 16,
+        "pad": "2"
+      },
+      "b": {
+        "part": 7,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          8.8,
+          -0.25
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 7,
+        "pad": "1"
+      },
+      "b": {
+        "part": 2,
+        "pad": "3"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          -12.699999,
+          -0.25
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 2,
+        "pad": "3"
+      },
+      "b": {
+        "part": 3,
+        "pad": "13"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          -12.699999,
+          7.619999
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 4,
+        "pad": "7"
+      },
+      "b": {
+        "part": 8,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          -9.5,
+          -4.5961943
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 8,
+        "pad": "1"
+      },
+      "b": {
+        "part": 9,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          -9.5,
+          3.3999999
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 4,
+        "pad": "8"
+      },
+      "b": {
+        "part": 8,
+        "pad": "2"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          -9.5,
+          -5.1618795
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 8,
+        "pad": "2"
+      },
+      "b": {
+        "part": 10,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          -9.5,
+          -5.0
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 4,
+        "pad": "17"
+      },
+      "b": {
+        "part": 17,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          16.2,
+          1.2020814
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 17,
+        "pad": "2"
+      },
+      "b": {
+        "part": 18,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          17.8,
+          2.9
+        ]
+      ]
+    },
+    {
+      "board": 1,
+      "a": {
+        "part": 19,
+        "pad": "2"
+      },
+      "b": {
+        "part": 20,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          10.7,
+          -5.8
+        ]
+      ]
+    }
+  ],
+  "wires": [],
+  "settings": {
+    "conductor_resistance": false,
+    "tolerances": false,
+    "max_step": 0.00005,
+    "mcu_quantum": 0.00005,
+    "min_edge_step": 4e-6,
+    "speed": 1.0
+  },
+  "next_id": 21
+}

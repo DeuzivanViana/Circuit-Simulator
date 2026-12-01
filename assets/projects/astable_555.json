@@ -1,0 +1,549 @@
+{
+  "name": "555 LED flasher",
+  "description": "NE555 in astable mode. Change R2 or C1 in the properties panel to change the rate.",
+  "boards": [
+    {
+      "id": 2,
+      "name": "555 board",
+      "position": [
+        0.0,
+        0.0,
+        3.0
+      ],
+      "rotation_deg": 0.0,
+      "size": [
+        46.0,
+        34.0
+      ],
+      "thickness": 1.6,
+      "mask": "Blue",
+      "corner_radius": 1.0,
+      "holes": [],
+      "copper_oz": 1.0
+    }
+  ],
+  "parts": [
+    {
+      "id": 1,
+      "def": "battery",
+      "refdes": "BT1",
+      "params": {
+        "type": {
+          "Choice": "9V PP3"
+        }
+      },
+      "placement": {
+        "board": null,
+        "pos": [
+          -55.0,
+          0.0,
+          0.0
+        ],
+        "rotation_deg": 90.0
+      }
+    },
+    {
+      "id": 3,
+      "def": "screw_terminal",
+      "refdes": "J1",
+      "params": {
+        "pins": {
+          "Choice": "2"
+        }
+      },
+      "placement": {
+        "board": 2,
+        "pos": [
+          -18.0,
+          0.0,
+          0.0
+        ],
+        "rotation_deg": 90.0
+      }
+    },
+    {
+      "id": 4,
+      "def": "timer555",
+      "refdes": "U1",
+      "params": {
+        "package": {
+          "Choice": "DIP-8"
+        },
+        "part": {
+          "Choice": "NE555"
+        }
+      },
+      "placement": {
+        "board": 2,
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 5,
+      "def": "resistor",
+      "refdes": "R1",
+      "params": {
+        "package": {
+          "Choice": "Axial 1/4W"
+        },
+        "tolerance": {
+          "Choice": "5%"
+        },
+        "value": {
+          "Number": 1000.0
+        }
+      },
+      "placement": {
+        "board": 2,
+        "pos": [
+          -2.0,
+          11.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 6,
+      "def": "resistor",
+      "refdes": "R2",
+      "params": {
+        "package": {
+          "Choice": "Axial 1/4W"
+        },
+        "tolerance": {
+          "Choice": "5%"
+        },
+        "value": {
+          "Number": 47000.0
+        }
+      },
+      "placement": {
+        "board": 2,
+        "pos": [
+          -2.0,
+          -11.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 7,
+      "def": "capacitor_electrolytic",
+      "refdes": "C1",
+      "params": {
+        "value": {
+          "Number": 0.00001
+        },
+        "voltage": {
+          "Choice": "16V"
+        }
+      },
+      "placement": {
+        "board": 2,
+        "pos": [
+          12.0,
+          -10.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 8,
+      "def": "capacitor_ceramic",
+      "refdes": "C2",
+      "params": {
+        "dielectric": {
+          "Choice": "X7R"
+        },
+        "package": {
+          "Choice": "Disc 5mm"
+        },
+        "value": {
+          "Number": 1e-8
+        },
+        "voltage": {
+          "Choice": "50V"
+        }
+      },
+      "placement": {
+        "board": 2,
+        "pos": [
+          10.0,
+          8.0,
+          0.0
+        ],
+        "rotation_deg": 90.0
+      }
+    },
+    {
+      "id": 9,
+      "def": "resistor",
+      "refdes": "R3",
+      "params": {
+        "package": {
+          "Choice": "Axial 1/4W"
+        },
+        "tolerance": {
+          "Choice": "5%"
+        },
+        "value": {
+          "Number": 470.0
+        }
+      },
+      "placement": {
+        "board": 2,
+        "pos": [
+          12.0,
+          2.0,
+          0.0
+        ],
+        "rotation_deg": 90.0
+      }
+    },
+    {
+      "id": 10,
+      "def": "led",
+      "refdes": "LED1",
+      "params": {
+        "color": {
+          "Choice": "Yellow"
+        },
+        "package": {
+          "Choice": "5mm"
+        }
+      },
+      "placement": {
+        "board": 2,
+        "pos": [
+          18.0,
+          10.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    }
+  ],
+  "traces": [
+    {
+      "board": 2,
+      "a": {
+        "part": 3,
+        "pad": "1"
+      },
+      "b": {
+        "part": 4,
+        "pad": "8"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -3.81,
+          -2.54
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 4,
+        "pad": "8"
+      },
+      "b": {
+        "part": 4,
+        "pad": "4"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -3.81,
+          -3.81
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 4,
+        "pad": "4"
+      },
+      "b": {
+        "part": 5,
+        "pad": "1"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          3.81,
+          11.0
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 5,
+        "pad": "2"
+      },
+      "b": {
+        "part": 4,
+        "pad": "7"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          3.08,
+          3.81
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 4,
+        "pad": "7"
+      },
+      "b": {
+        "part": 6,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          -1.27,
+          -11.0
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 6,
+        "pad": "2"
+      },
+      "b": {
+        "part": 4,
+        "pad": "6"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          3.08,
+          3.81
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 4,
+        "pad": "6"
+      },
+      "b": {
+        "part": 4,
+        "pad": "2"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          1.27,
+          -3.81
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 4,
+        "pad": "2"
+      },
+      "b": {
+        "part": 7,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          11.0,
+          -3.81
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 4,
+        "pad": "5"
+      },
+      "b": {
+        "part": 8,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          10.0,
+          3.81
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 4,
+        "pad": "3"
+      },
+      "b": {
+        "part": 9,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          12.0,
+          -3.81
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 9,
+        "pad": "2"
+      },
+      "b": {
+        "part": 10,
+        "pad": "1"
+      },
+      "width": 0.3,
+      "points": [
+        [
+          16.73,
+          7.08
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 3,
+        "pad": "2"
+      },
+      "b": {
+        "part": 4,
+        "pad": "1"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          -3.81,
+          2.54
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 4,
+        "pad": "1"
+      },
+      "b": {
+        "part": 7,
+        "pad": "2"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          13.0,
+          -3.81
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 7,
+        "pad": "2"
+      },
+      "b": {
+        "part": 8,
+        "pad": "2"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          13.0,
+          10.54
+        ]
+      ]
+    },
+    {
+      "board": 2,
+      "a": {
+        "part": 8,
+        "pad": "2"
+      },
+      "b": {
+        "part": 10,
+        "pad": "2"
+      },
+      "width": 0.6,
+      "points": [
+        [
+          19.27,
+          10.54
+        ]
+      ]
+    }
+  ],
+  "wires": [
+    {
+      "a": {
+        "part": 1,
+        "pad": "+"
+      },
+      "b": {
+        "part": 3,
+        "pad": "1"
+      },
+      "color": [
+        200,
+        40,
+        40
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 1,
+        "pad": "-"
+      },
+      "b": {
+        "part": 3,
+        "pad": "2"
+      },
+      "color": [
+        30,
+        30,
+        30
+      ],
+      "awg": 22
+    }
+  ],
+  "settings": {
+    "conductor_resistance": false,
+    "tolerances": false,
+    "max_step": 0.00005,
+    "mcu_quantum": 0.00005,
+    "min_edge_step": 4e-6,
+    "speed": 1.0
+  },
+  "next_id": 11
+}

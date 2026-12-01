@@ -323,6 +323,7 @@ pub struct Fuse {
     accumulated: f64,
     pub blown: bool,
     event: bool,
+    heating: bool,
 }
 
 impl Fuse {
@@ -335,7 +336,7 @@ impl Fuse {
             i2t: 0.5 * rated_current * rated_current,
             accumulated: 0.0,
             blown: false,
-            event: false,
+            event: false, heating: false,
         }
     }
     fn r(&self) -> f64 {
@@ -366,6 +367,7 @@ impl Device for Fuse {
             // Only current above the rating heats the element enough to melt it.
             let excess = (i * i - self.rated_current * self.rated_current).max(0.0);
             self.accumulated += excess * dt;
+            self.heating = excess > 0.0;
             if self.accumulated > self.i2t {
                 self.blown = true;
                 self.event = true;
@@ -375,8 +377,12 @@ impl Device for Fuse {
     fn take_event(&mut self) -> bool {
         std::mem::take(&mut self.event)
     }
+    fn is_settled(&self) -> bool {
+        !self.heating
+    }
     fn reset(&mut self) {
         self.accumulated = 0.0;
+        self.heating = false;
     }
     fn report(&self, sol: &Solution) -> DeviceReport {
         let i = (sol.voltage(self.nodes[0]) - sol.voltage(self.nodes[1])) / self.r();

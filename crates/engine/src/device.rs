@@ -76,6 +76,13 @@ pub trait Device: Send + Any {
         None
     }
 
+    /// False while the device changes internal state that is not visible in the node
+    /// voltages (a servo horn travelling at constant current, a fuse heating up...).
+    /// Used by steady-state detection to decide whether steps can be skipped.
+    fn is_settled(&self) -> bool {
+        true
+    }
+
     /// Reset dynamic state to power-on conditions.
     fn reset(&mut self) {}
 

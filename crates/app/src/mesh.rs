@@ -1,0 +1,196 @@
+//! Procedural unit meshes (project Z-up frame) uploaded to the GPU through raylib.
+
+use crate::gfx::ffi;
+
+#[derive(Default)]
+struct Builder {
+    pos: Vec<f32>,
+    nrm: Vec<f32>,
+    uv: Vec<f32>,
+    idx: Vec<u16>,
+}
+
+impl Builder {
+    fn vert(&mut self, p: [f32; 3], n: [f32; 3], uv: [f32; 2]) -> u16 {
+        self.pos.extend_from_slice(&p);
+        self.nrm.extend_from_slice(&n);
+        self.uv.extend_from_slice(&uv);
+        (self.pos.len() / 3 - 1) as u16
+    }
+    fn tri(&mut self, a: u16, b: u16, c: u16) {
+        self.idx.extend_from_slice(&[a, b, c]);
+    }
+    fn quad(&mut self, a: u16, b: u16, c: u16, d: u16) {
+        self.tri(a, b, c);
+        self.tri(a, c, d);
+    }
+
+    fn upload(self) -> ffi::Mesh {
+        unsafe {
+            let mut m: ffi::Mesh = std::mem::zeroed();
+            m.vertexCount = (self.pos.len() / 3) as i32;
+            m.triangleCount = (self.idx.len() / 3) as i32;
+            let copy_f = |v: &[f32]| {
+                let p = ffi::MemAlloc((v.len() * 4) as u32) as *mut f32;
+                std::ptr::copy_nonoverlapping(v.as_ptr(), p, v.len());
+                p
+            };
+            m.vertices = copy_f(&self.pos);
+            m.normals = copy_f(&self.nrm);
+            m.texcoords = copy_f(&self.uv);
+            let pi = ffi::MemAlloc((self.idx.len() * 2) as u32) as *mut u16;
+            std::ptr::copy_nonoverlapping(self.idx.as_ptr(), pi, self.idx.len());
+            m.indices = pi;
+            ffi::UploadMesh(&mut m, false);
+            m
+        }
+    }
+}
+
+/// Unit cube centred at the origin.
+pub fn cube() -> ffi::Mesh {
+    let mut b = Builder::default();
+    let faces: [([f32; 3], [f32; 3], [f32; 3]); 6] = [
+        ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+        ([-1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]),
+        ([0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        ([0.0, 0.0, -1.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+    ];
+    for (n, u, v) in faces {
+        let c = [n[0] * 0.5, n[1] * 0.5, n[2] * 0.5];
+        let corner = |su: f32, sv: f32| [c[0] + u[0] * su * 0.5 + v[0] * sv * 0.5, c[1] + u[1] * su * 0.5 + v[1] * sv * 0.5, c[2] + u[2] * su * 0.5 + v[2] * sv * 0.5];
+        let a = b.vert(corner(-1.0, -1.0), n, [0.0, 1.0]);
+        let bb = b.vert(corner(1.0, -1.0), n, [1.0, 1.0]);
+        let cc = b.vert(corner(1.0, 1.0), n, [1.0, 0.0]);
+        let d = b.vert(corner(-1.0, 1.0), n, [0.0, 0.0]);
+        b.quad(a, bb, cc, d);
+    }
+    b.upload()
+}
+
+/// Cylinder of diameter 1 and length 1 along Z, centred at the origin.
+pub fn cylinder(seg: usize) -> ffi::Mesh {
+    let mut b = Builder::default();
+    for i in 0..=seg {
+        let t = i as f32 / seg as f32;
+        let a = t * std::f32::consts::TAU;
+        let (s, c) = a.sin_cos();
+        b.vert([c * 0.5, s * 0.5, -0.5], [c, s, 0.0], [t, 1.0]);
+        b.vert([c * 0.5, s * 0.5, 0.5], [c, s, 0.0], [t, 0.0]);
+    }
+    for i in 0..seg as u16 {
+        let k = i * 2;
+        b.quad(k, k + 2, k + 3, k + 1);
+    }
+    for (z, nz) in [(0.5f32, 1.0f32), (-0.5, -1.0)] {
+        let center = b.vert([0.0, 0.0, z], [0.0, 0.0, nz], [0.5, 0.5]);
+        let first = b.pos.len() as u16 / 3;
+        for i in 0..=seg {
+            let a = i as f32 / seg as f32 * std::f32::consts::TAU;
+            let (s, c) = a.sin_cos();
+            b.vert([c * 0.5, s * 0.5, z], [0.0, 0.0, nz], [0.5 + c * 0.5, 0.5 - s * 0.5]);
+        }
+        for i in 0..seg as u16 {
+            if nz > 0.0 {
+                b.tri(center, first + i, first + i + 1);
+            } else {
+                b.tri(center, first + i + 1, first + i);
+            }
+        }
+    }
+    b.upload()
+}
+
+/// Hemisphere of diameter 1 sitting on z = 0, height 0.5.
+pub fn dome(seg: usize, rings: usize) -> ffi::Mesh {
+    let mut b = Builder::default();
+    for r in 0..=rings {
+        let phi = r as f32 / rings as f32 * std::f32::consts::FRAC_PI_2;
+        let (sp, cp) = phi.sin_cos();
+        for i in 0..=seg {
+            let a = i as f32 / seg as f32 * std::f32::consts::TAU;
+            let (s, c) = a.sin_cos();
+            let n = [c * cp, s * cp, sp];
+            b.vert([n[0] * 0.5, n[1] * 0.5, n[2] * 0.5], n, [i as f32 / seg as f32, r as f32 / rings as f32]);
+        }
+    }
+    let w = (seg + 1) as u16;
+    for r in 0..rings as u16 {
+        for i in 0..seg as u16 {
+            let a = r * w + i;
+            b.quad(a, a + 1, a + w + 1, a + w);
+        }
+    }
+    let center = b.vert([0.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.5, 0.5]);
+    let first = b.pos.len() as u16 / 3;
+    for i in 0..=seg {
+        let a = i as f32 / seg as f32 * std::f32::consts::TAU;
+        let (s, c) = a.sin_cos();
+        b.vert([c * 0.5, s * 0.5, 0.0], [0.0, 0.0, -1.0], [0.5, 0.5]);
+    }
+    for i in 0..seg as u16 {
+        b.tri(center, first + i + 1, first + i);
+    }
+    b.upload()
+}
+
+/// Unit quad in the XY plane facing +Z. `flip_v` for render-texture contents.
+pub fn quad(flip_v: bool) -> ffi::Mesh {
+    let mut b = Builder::default();
+    let n = [0.0, 0.0, 1.0];
+    let (v0, v1) = if flip_v { (0.0, 1.0) } else { (1.0, 0.0) };
+    let a = b.vert([-0.5, -0.5, 0.0], n, [0.0, v0]);
+    let bb = b.vert([0.5, -0.5, 0.0], n, [1.0, v0]);
+    let c = b.vert([0.5, 0.5, 0.0], n, [1.0, v1]);
+    let d = b.vert([-0.5, 0.5, 0.0], n, [0.0, v1]);
+    b.quad(a, bb, c, d);
+    b.upload()
+}
+
+/// Rounded-rectangle slab (board outline): `w × h` with corner radius `r`, thickness 1
+/// (z from -0.5 to 0.5). UVs are in millimetres / 10.
+pub fn rounded_slab(w: f32, h: f32, r: f32) -> ffi::Mesh {
+    let r = r.clamp(0.0, w.min(h) * 0.5 - 0.01).max(0.0);
+    let mut outline: Vec<[f32; 2]> = Vec::new();
+    let corners = [(w * 0.5 - r, h * 0.5 - r, 0.0f32), (-w * 0.5 + r, h * 0.5 - r, 90.0), (-w * 0.5 + r, -h * 0.5 + r, 180.0), (w * 0.5 - r, -h * 0.5 + r, 270.0)];
+    for (cx, cy, a0) in corners {
+        let steps = if r > 0.0 { 6 } else { 0 };
+        for k in 0..=steps {
+            let a = (a0 + 90.0 * k as f32 / steps.max(1) as f32).to_radians();
+            outline.push([cx + r * a.cos(), cy + r * a.sin()]);
+        }
+    }
+    let mut b = Builder::default();
+    for (z, nz) in [(0.5f32, 1.0f32), (-0.5, -1.0)] {
+        let c = b.vert([0.0, 0.0, z], [0.0, 0.0, nz], [0.0, 0.0]);
+        let first = b.pos.len() as u16 / 3;
+        for p in &outline {
+            b.vert([p[0], p[1], z], [0.0, 0.0, nz], [p[0] / 10.0, p[1] / 10.0]);
+        }
+        let n = outline.len() as u16;
+        for i in 0..n {
+            let j = (i + 1) % n;
+            if nz > 0.0 {
+                b.tri(c, first + i, first + j);
+            } else {
+                b.tri(c, first + j, first + i);
+            }
+        }
+    }
+    let n = outline.len();
+    for i in 0..n {
+        let p = outline[i];
+        let q = outline[(i + 1) % n];
+        let d = [q[0] - p[0], q[1] - p[1]];
+        let l = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1e-6);
+        let nn = [d[1] / l, -d[0] / l, 0.0];
+        let a = b.vert([p[0], p[1], -0.5], nn, [0.0, 1.0]);
+        let bb = b.vert([q[0], q[1], -0.5], nn, [1.0, 1.0]);
+        let c = b.vert([q[0], q[1], 0.5], nn, [1.0, 0.0]);
+        let dd = b.vert([p[0], p[1], 0.5], nn, [0.0, 0.0]);
+        b.quad(a, bb, c, dd);
+    }
+    b.upload()
+}
