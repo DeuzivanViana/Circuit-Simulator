@@ -68,7 +68,82 @@ pub struct Board {
     /// Copper weight in oz/ft² (1 oz = 35 µm).
     #[serde(default = "default_copper")]
     pub copper_oz: f32,
+    #[serde(default)]
+    pub kind: BoardKind,
 }
+
+/// What a board is made of.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub enum BoardKind {
+    /// Perfboard or PCB: parts are soldered, copper traces connect pads.
+    #[default]
+    Pcb,
+    /// Solderless breadboard (tie points: "830", "400", "170"). Pins pushed into a hole
+    /// connect to the clip under it; no traces.
+    Breadboard(String),
+    /// A PCB that is the centre plate of a multirotor: while the simulation runs, the
+    /// board and everything on it is one free rigid body (mass and inertia from its
+    /// parts) pushed by the propellers of the motors mounted on it.
+    Airframe,
+}
+
+/// Rigid transform (rotation columns + translation), millimetres.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Xform {
+    /// Columns: the local X, Y and Z axes in world coordinates.
+    pub r: [[f32; 3]; 3],
+    pub t: [f32; 3],
+}
+
+impl Xform {
+    pub const IDENTITY: Xform = Xform { r: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], t: [0.0; 3] };
+
+    pub fn rot_z(t: [f32; 3], deg: f32) -> Self {
+        let (s, c) = deg.to_radians().sin_cos();
+        Self { r: [[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]], t }
+    }
+
+    /// From a unit quaternion (x, y, z, w).
+    pub fn from_quat(t: [f32; 3], q: [f32; 4]) -> Self {
+        let [x, y, z, w] = q;
+        Self {
+            r: [
+                [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w)],
+                [2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w)],
+                [2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y)],
+            ],
+            t,
+        }
+    }
+
+    pub fn rotate(&self, v: [f32; 3]) -> [f32; 3] {
+        let r = &self.r;
+        [r[0][0] * v[0] + r[1][0] * v[1] + r[2][0] * v[2], r[0][1] * v[0] + r[1][1] * v[1] + r[2][1] * v[2], r[0][2] * v[0] + r[1][2] * v[1] + r[2][2] * v[2]]
+    }
+
+    pub fn apply(&self, p: [f32; 3]) -> [f32; 3] {
+        let v = self.rotate(p);
+        [v[0] + self.t[0], v[1] + self.t[1], v[2] + self.t[2]]
+    }
+
+    /// Inverse of a rigid transform.
+    pub fn inverse(&self) -> Xform {
+        let r = &self.r;
+        // Transpose of the rotation; translation -Rᵀt.
+        let rt = [[r[0][0], r[1][0], r[2][0]], [r[0][1], r[1][1], r[2][1]], [r[0][2], r[1][2], r[2][2]]];
+        let mut x = Xform { r: rt, t: [0.0; 3] };
+        let t = x.rotate(self.t);
+        x.t = [-t[0], -t[1], -t[2]];
+        x
+    }
+
+    pub fn mul(&self, o: &Xform) -> Xform {
+        Xform { r: [self.rotate(o.r[0]), self.rotate(o.r[1]), self.rotate(o.r[2])], t: self.apply(o.t) }
+    }
+}
+
+/// Live board poses from the simulation (flying airframes), by board id.
+pub type Poses = std::collections::HashMap<Id, Xform>;
 
 fn default_thickness() -> f32 {
     1.6
@@ -79,7 +154,7 @@ fn default_copper() -> f32 {
 
 impl Board {
     pub fn new(id: Id, name: impl Into<String>, size: [f32; 2]) -> Self {
-        Self { id, name: name.into(), position: [0.0; 3], rotation_deg: 0.0, size, thickness: 1.6, mask: SolderMask::Green, corner_radius: 1.0, holes: Vec::new(), copper_oz: 1.0 }
+        Self { id, name: name.into(), position: [0.0; 3], rotation_deg: 0.0, size, thickness: 1.6, mask: SolderMask::Green, corner_radius: 1.0, holes: Vec::new(), copper_oz: 1.0, kind: BoardKind::Pcb }
     }
 
     /// Board-local (x, y, z above the top surface) to world coordinates.
@@ -98,6 +173,16 @@ impl Board {
         let dx = world[0] - self.position[0];
         let dy = world[1] - self.position[1];
         [dx * c + dy * s, -dx * s + dy * c, world[2] - self.position[2] - self.thickness]
+    }
+
+    /// Frame of the board's bottom-centre: the live pose when it flies, else its
+    /// placement.
+    pub fn xform(&self, poses: &Poses) -> Xform {
+        poses.get(&self.id).copied().unwrap_or_else(|| Xform::rot_z(self.position, self.rotation_deg))
+    }
+
+    pub fn is_breadboard(&self) -> bool {
+        matches!(self.kind, BoardKind::Breadboard(_))
     }
 
     pub fn contains_local(&self, x: f32, y: f32) -> bool {
@@ -277,6 +362,28 @@ impl Project {
         id
     }
 
+    /// Add a solderless breadboard: the plastic body (a board) plus its contact strips
+    /// (a "breadboard" part at the board origin). Returns the board id.
+    pub fn add_breadboard(&mut self, lib: &Library, size: &str) -> Id {
+        use cs_library::parts::breadboard;
+        let l = breadboard::layout(size);
+        let id = self.add_board(format!("Breadboard {}", l.tie_points), l.size);
+        if let Some(b) = self.board_mut(id) {
+            b.thickness = breadboard::THICKNESS;
+            b.mask = SolderMask::White;
+            b.corner_radius = 1.5;
+            b.kind = BoardKind::Breadboard(size.to_string());
+        }
+        let p = self.add_part(lib, "breadboard", Some(id), [0.0; 3], 0.0);
+        self.set_param(p, "size", cs_library::ParamValue::Choice(size.to_string()));
+        id
+    }
+
+    /// The contact-strip part of a breadboard board.
+    pub fn breadboard_contacts(&self, board: Id) -> Option<&Part> {
+        self.parts.iter().find(|p| p.def == "breadboard" && p.placement.board == Some(board))
+    }
+
     /// Next free reference designator for a prefix (R1, R2...).
     pub fn next_refdes(&self, prefix: &str) -> String {
         let max = self
@@ -351,6 +458,23 @@ impl Project {
             Some(b) => (b.to_world(part.placement.pos), b.rotation_deg + part.placement.rotation_deg),
             None => (part.placement.pos, part.placement.rotation_deg),
         }
+    }
+
+    /// World frame of a part, following flying boards.
+    pub fn part_xform(&self, part: &Part, poses: &Poses) -> Xform {
+        let pl = &part.placement;
+        match pl.board.and_then(|b| self.board(b)) {
+            Some(b) => b.xform(poses).mul(&Xform::rot_z([pl.pos[0], pl.pos[1], b.thickness + pl.pos[2]], pl.rotation_deg)),
+            None => Xform::rot_z(pl.pos, pl.rotation_deg),
+        }
+    }
+
+    /// World position of a pad, following flying boards.
+    pub fn pad_world_posed(&self, lib: &Library, pad: &PadRef, poses: &Poses) -> Option<[f32; 3]> {
+        let part = self.part(pad.part)?;
+        let fp = footprint_of(lib, part)?;
+        let p = fp.pad(&pad.pad)?;
+        Some(self.part_xform(part, poses).apply([p.pos[0], p.pos[1], p.z]))
     }
 
     /// World position of a point given in a part's local footprint coordinates.

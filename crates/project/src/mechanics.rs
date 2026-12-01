@@ -40,10 +40,51 @@ pub struct Rotor {
     pub torque: f64,
 }
 
+/// A propeller pushing an airframe.
+#[derive(Debug, Clone)]
+struct Thruster {
+    rotor: usize,
+    /// Mount point in the airframe body frame (m).
+    local: [f32; 3],
+    /// +1 for a counter-clockwise propeller (seen from above), -1 for clockwise.
+    spin: f64,
+}
+
+/// A free-flying rigid body: a board and everything on it.
+#[derive(Debug, Clone)]
+pub struct Airframe {
+    pub board: Id,
+    body: BodyId,
+    thrusters: Vec<Thruster>,
+    prev_v: [f64; 3],
+    /// Specific force (m/s²) and angular rate (rad/s) in the body frame: what an IMU
+    /// bolted to the frame measures.
+    pub accel_body: [f64; 3],
+    pub gyro_body: [f64; 3],
+    /// Pose of the board origin (bottom centre): position (m) and quaternion (x, y, z, w).
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+    pub velocity: [f32; 3],
+    pub mass: f64,
+    /// Total propeller thrust (N).
+    pub thrust: f64,
+}
+
+/// A point mass of an airframe, in board-local millimetres.
+#[derive(Debug, Clone, Copy)]
+pub struct MassPoint {
+    pub mass: f64,
+    pub pos_mm: [f32; 3],
+    /// Box extents (mm) for its own inertia (zero for small parts).
+    pub size_mm: [f32; 3],
+}
+
 /// The Box3D world holding all rotors.
 pub struct Mechanics {
     world: World,
     pub rotors: Vec<Rotor>,
+    pub airframes: Vec<Airframe>,
+    ground: Option<BodyId>,
     accumulator: f64,
 }
 
@@ -56,22 +97,97 @@ impl Mechanics {
         let f = foundation()?;
         let mut world = f.create_world(f.world_def_builder().gravity(Vec3::new(0.0, 0.0, -9.81)).build()?)?;
         world.enable_sleeping(false)?;
-        Ok(Self { world, rotors: Vec::new(), accumulator: 0.0 })
+        Ok(Self { world, rotors: Vec::new(), airframes: Vec::new(), ground: None, accumulator: 0.0 })
     }
 
     pub fn is_empty(&self) -> bool {
-        self.rotors.is_empty()
+        self.rotors.is_empty() && self.airframes.is_empty()
+    }
+
+    /// Add a free rigid body for an airframe board. `masses` are the parts on it in
+    /// board coordinates; `legs_mm` is how far the landing gear reaches below the board.
+    pub fn add_airframe(&mut self, board: Id, origin_mm: [f32; 3], rot_deg: f32, masses: &[MassPoint], legs_mm: f32) -> boxddd::Result<usize> {
+        let f = foundation()?;
+        if self.ground.is_none() {
+            // The bench top: a static slab whose top face is z = 0.
+            let g = self.world.create_body(f.body_def_builder().position([0.0, 0.0, 0.0]).build()?)?;
+            let hull = BoxHull::offset(20.0, 20.0, 0.05, [0.0, 0.0, -0.05])?;
+            self.world.create_hull_shape(g, &f.shape_def_builder().friction(0.9).build()?, &hull)?;
+            self.ground = Some(g);
+        }
+        let half = rot_deg.to_radians() * 0.5;
+        let q = Quat::new(Vec3::new(0.0, 0.0, half.sin()), half.cos());
+        let body = self.world.create_body(
+            f.body_def_builder()
+                .body_type(BodyType::Dynamic)
+                .position([origin_mm[0] * 1e-3, origin_mm[1] * 1e-3, origin_mm[2] * 1e-3])
+                .rotation(q)
+                .linear_damping(0.15)
+                .angular_damping(0.25)
+                .enable_sleep(false)
+                .allow_fast_rotation(true)
+                .build()?,
+        )?;
+        let legs = legs_mm * 1e-3;
+        let sd = f.shape_def_builder().density(100.0).friction(0.8).build()?;
+        // Landing gear footprint and the centre stack.
+        self.world.create_hull_shape(body, &sd, &BoxHull::offset(0.06, 0.06, 0.004, [0.0, 0.0, -legs + 0.004])?)?;
+        self.world.create_hull_shape(body, &sd, &BoxHull::offset(0.035, 0.035, 0.012, [0.0, 0.0, 0.006])?)?;
+        // Real mass properties from the parts.
+        let total: f64 = masses.iter().map(|m| m.mass).sum::<f64>().max(1e-3);
+        let mut c = [0.0f64; 3];
+        for m in masses {
+            for k in 0..3 {
+                c[k] += m.mass * f64::from(m.pos_mm[k]) * 1e-3 / total;
+            }
+        }
+        let mut i = [[0.0f64; 3]; 3];
+        for m in masses {
+            let r = [f64::from(m.pos_mm[0]) * 1e-3 - c[0], f64::from(m.pos_mm[1]) * 1e-3 - c[1], f64::from(m.pos_mm[2]) * 1e-3 - c[2]];
+            let r2 = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
+            for a in 0..3 {
+                for b in 0..3 {
+                    i[a][b] += m.mass * (if a == b { r2 } else { 0.0 } - r[a] * r[b]);
+                }
+            }
+            let s = [f64::from(m.size_mm[0]) * 1e-3, f64::from(m.size_mm[1]) * 1e-3, f64::from(m.size_mm[2]) * 1e-3];
+            i[0][0] += m.mass * (s[1] * s[1] + s[2] * s[2]) / 12.0;
+            i[1][1] += m.mass * (s[0] * s[0] + s[2] * s[2]) / 12.0;
+            i[2][2] += m.mass * (s[0] * s[0] + s[1] * s[1]) / 12.0;
+        }
+        let v = |a: usize| Vec3::new(i[a][0] as f32, i[a][1] as f32, i[a][2] as f32);
+        let mut md = self.world.body_mass_data(body)?;
+        md.mass = total as f32;
+        md.center = Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32);
+        md.inertia = Matrix3 { cx: v(0), cy: v(1), cz: v(2) };
+        self.world.set_body_mass_data(body, md)?;
+        let p = [origin_mm[0] * 1e-3, origin_mm[1] * 1e-3, origin_mm[2] * 1e-3];
+        self.airframes.push(Airframe { board, body, thrusters: Vec::new(), prev_v: [0.0; 3], accel_body: [0.0, 0.0, 9.81], gyro_body: [0.0; 3], position: p, rotation: [0.0, 0.0, q.v.z, q.s], velocity: [0.0; 3], mass: total, thrust: 0.0 });
+        Ok(self.airframes.len() - 1)
+    }
+
+    /// Make the rotor of `part` push airframe `af` at `local_mm` (board coordinates).
+    pub fn attach_thruster(&mut self, af: usize, part: Id, local_mm: [f32; 3], ccw: bool) {
+        let Some(rotor) = self.rotors.iter().position(|r| r.part == part) else { return };
+        if let Some(a) = self.airframes.get_mut(af) {
+            a.thrusters.push(Thruster { rotor, local: [local_mm[0] * 1e-3, local_mm[1] * 1e-3, local_mm[2] * 1e-3], spin: if ccw { 1.0 } else { -1.0 } });
+        }
+    }
+
+    pub fn airframe(&self, board: Id) -> Option<&Airframe> {
+        self.airframes.iter().find(|a| a.board == board)
     }
 
     fn add_rotor(&mut self, part: Id, device: DeviceId, drive: Drive, inertia: f64, limits: Option<(f32, f32)>) -> boxddd::Result<()> {
         let f = foundation()?;
         // Rotors live far apart on a line so they can never touch each other.
+        // (Below the bench slab, out of reach of anything that collides.)
         let x = self.rotors.len() as f32 * 2.0;
-        let mount = self.world.create_body(f.body_def_builder().position([x, 0.0, 0.0]).build()?)?;
+        let mount = self.world.create_body(f.body_def_builder().position([x, 0.0, -100.0]).build()?)?;
         let body = self.world.create_body(
             f.body_def_builder()
                 .body_type(BodyType::Dynamic)
-                .position([x, 0.0, 0.0])
+                .position([x, 0.0, -100.0])
                 .gravity_scale(0.0)
                 .angular_damping(0.0)
                 .enable_sleep(false)
@@ -124,7 +240,7 @@ impl Mechanics {
 
     /// Advance the mechanics by `dt` seconds of simulated time (fixed internal steps).
     pub fn advance(&mut self, sim: &mut Simulator, dt: f64) -> boxddd::Result<()> {
-        if self.rotors.is_empty() {
+        if self.is_empty() {
             return Ok(());
         }
         self.accumulator += dt;
@@ -182,8 +298,52 @@ impl Mechanics {
                 }
             }
         }
+        // 1b. Propellers push their airframes: thrust along the motor axis at the mount
+        // point, and the motor's reaction torque about that axis.
+        for a in &mut self.airframes {
+            let mut total = 0.0;
+            for t in &a.thrusters {
+                let r = &self.rotors[t.rotor];
+                let Some(e) = sim.device::<EscMotor>(r.device) else { continue };
+                let Some(m) = e.motor.as_ref() else { continue };
+                let w = r.omega.max(0.0);
+                let thrust = m.thrust_coeff * w * w;
+                total += thrust;
+                let fw = self.world.body_world_vector(a.body, [0.0, 0.0, thrust as f32])?;
+                let pw = self.world.body_world_point(a.body, t.local)?;
+                self.world.apply_force(a.body, fw, pw, true)?;
+                let tw = self.world.body_world_vector(a.body, [0.0, 0.0, (-t.spin * r.torque) as f32])?;
+                self.world.apply_torque(a.body, tw, true)?;
+            }
+            a.thrust = total;
+            // Quadratic air drag on the frame (≈ 0.03 m² frontal area, Cd ≈ 1): a
+            // 250-class quad tops out around 30 m/s instead of accelerating forever.
+            let v = self.world.body_linear_velocity(a.body)?;
+            let speed = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
+            if speed > 1e-3 {
+                let k = 0.5 * 1.2 * 1.0 * 0.03 * speed;
+                self.world.apply_force_to_center(a.body, [-k * v.x, -k * v.y, -k * v.z], true)?;
+            }
+        }
         // 2. Integrate.
         self.world.step(MECH_DT as f32, SUBSTEPS)?;
+        // 2b. Airframe state: pose, and the specific force / rate an IMU would measure.
+        for a in &mut self.airframes {
+            let v = self.world.body_linear_velocity(a.body)?;
+            let v = [f64::from(v.x), f64::from(v.y), f64::from(v.z)];
+            let acc = [(v[0] - a.prev_v[0]) / MECH_DT, (v[1] - a.prev_v[1]) / MECH_DT, (v[2] - a.prev_v[2]) / MECH_DT + 9.81];
+            a.prev_v = v;
+            let fb = self.world.body_local_vector(a.body, [acc[0] as f32, acc[1] as f32, acc[2] as f32])?;
+            a.accel_body = [f64::from(fb.x), f64::from(fb.y), f64::from(fb.z)];
+            let w = self.world.body_angular_velocity(a.body)?;
+            let wb = self.world.body_local_vector(a.body, w)?;
+            a.gyro_body = [f64::from(wb.x), f64::from(wb.y), f64::from(wb.z)];
+            let p = self.world.body_position(a.body)?;
+            let q = self.world.body_rotation(a.body)?;
+            a.position = [p.x as f32, p.y as f32, p.z as f32];
+            a.rotation = [q.v.x, q.v.y, q.v.z, q.s];
+            a.velocity = [v[0] as f32, v[1] as f32, v[2] as f32];
+        }
         // 3. Mechanical -> electrical: angular velocity (back-EMF) and positions.
         for r in &mut self.rotors {
             let w = f64::from(self.world.body_angular_velocity(r.body)?.z);
@@ -243,5 +403,28 @@ impl Mechanics {
 
     pub fn rotor(&self, part: Id) -> Option<&Rotor> {
         self.rotors.iter().find(|r| r.part == part)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn airframe_imu_axes() {
+        let mut m = Mechanics::new().unwrap();
+        let masses = [MassPoint { mass: 0.5, pos_mm: [0.0, 0.0, 0.0], size_mm: [100.0, 100.0, 20.0] }];
+        let af = m.add_airframe(1, [0.0, 0.0, 500.0], 0.0, &masses, 30.0).unwrap();
+        let body = m.airframes[af].body;
+        // Roll right (right side down) = positive rotation about +Y.
+        m.world.set_body_angular_velocity(body, [0.0, 1.0, 0.0]).unwrap();
+        m.world.set_body_linear_velocity(body, [0.0, 0.0, 0.0]).unwrap();
+        let mut sim = Simulator::new(cs_engine::Circuit::new(), cs_engine::SimulatorOptions::default());
+        for _ in 0..200 {
+            m.step(&mut sim).unwrap();
+        }
+        let a = &m.airframes[af];
+        println!("gyro {:?} accel {:?} rot {:?}", a.gyro_body, a.accel_body, a.rotation);
+        assert!(a.gyro_body[1] > 0.5, "gyro y {:?}", a.gyro_body);
     }
 }

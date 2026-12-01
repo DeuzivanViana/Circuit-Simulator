@@ -231,8 +231,10 @@ impl Mcu {
         self.t2 = Timer::new(TimerVariant::EightAsync);
         self.tiny_t1 = TinyTimer1::default();
         let log = std::mem::take(&mut self.usart.tx_log);
+        let electrical = self.usart.rx_electrical;
         self.usart = Usart::new();
         self.usart.tx_log = log;
+        self.usart.rx_electrical = electrical;
         self.adc = Adc::new();
         self.twi = Twi::default();
         self.ee = EepromCtl::default();
@@ -375,7 +377,7 @@ impl Mcu {
                 2 if self.t1.oc_connected(1) => Some(self.t1.oc_out[1]),
                 3 if self.t2.oc_connected(0) => Some(self.t2.oc_out[0]),
                 19 if self.t2.oc_connected(1) => Some(self.t2.oc_out[1]),
-                17 if self.usart.tx_enabled() => Some(true),
+                17 if self.usart.tx_enabled() => Some(self.usart.tx_level),
                 _ => None,
             },
             McuKind::Attiny85 => match pin {
@@ -406,7 +408,7 @@ impl Mcu {
                 return if level { PinDrive::OutputHigh } else { PinDrive::OutputLow };
             }
         } else if self.kind == McuKind::Atmega328p && pin == 17 && self.usart.tx_enabled() {
-            return PinDrive::OutputHigh;
+            return if self.usart.tx_level { PinDrive::OutputHigh } else { PinDrive::OutputLow };
         }
         if ddr {
             if out {
@@ -583,6 +585,12 @@ impl Mcu {
     /// Drain bytes the firmware transmitted on the UART.
     pub fn take_serial_output(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.usart.tx_log)
+    }
+
+    /// Receive the UART from the RXD pin voltage (true) or from [`Mcu::send_serial`]
+    /// (false, the default: a serial monitor on a USB bridge).
+    pub fn set_uart_rx_electrical(&mut self, on: bool) {
+        self.usart.rx_electrical = on;
     }
 
     /// Queue bytes to be received by the UART.
@@ -1395,7 +1403,8 @@ impl Mcu {
                 oc_changed |= self.t1.tick(c);
                 oc_changed |= self.t2.tick(c);
                 let (ua, flags_twcr) = (self.usart.ucsra, self.twi.twcr);
-                self.usart.tick(c);
+                let rx_level = self.input_level[2] & 1 != 0;
+                oc_changed |= self.usart.tick(c, rx_level);
                 if self.usart.ucsra != ua {
                     self.irq_dirty = true;
                 }

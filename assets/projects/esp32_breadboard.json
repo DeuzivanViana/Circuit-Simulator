@@ -1,0 +1,210 @@
+{
+  "name": "ESP32 DevKit on a breadboard",
+  "description": "Click the DevKit (or tick 'USB cable plugged') to power it from USB: the AMS1117 makes 3.3 V and the power LED lights. A 3.3 V rail feeds an LED through 330 Ω. Firmware is not executed yet.",
+  "boards": [
+    {
+      "id": 1,
+      "name": "Breadboard 830",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation_deg": 0.0,
+      "size": [
+        165.1,
+        54.6
+      ],
+      "thickness": 8.5,
+      "mask": "White",
+      "corner_radius": 1.5,
+      "holes": [],
+      "copper_oz": 1.0,
+      "kind": {
+        "Breadboard": "830"
+      }
+    }
+  ],
+  "parts": [
+    {
+      "id": 2,
+      "def": "breadboard",
+      "refdes": "BB1",
+      "params": {
+        "size": {
+          "Choice": "830"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 3,
+      "def": "esp32_devkit",
+      "refdes": "U1",
+      "params": {
+        "load_ma": {
+          "Number": 80.0
+        },
+        "plugged": {
+          "Bool": true
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          -30.48,
+          -1.2699995,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 4,
+      "def": "resistor",
+      "refdes": "R1",
+      "params": {
+        "package": {
+          "Choice": "Axial 1/4W"
+        },
+        "tolerance": {
+          "Choice": "5%"
+        },
+        "value": {
+          "Number": 330.0
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          30.48,
+          8.889999,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 5,
+      "def": "led",
+      "refdes": "LED1",
+      "params": {
+        "color": {
+          "Choice": "Blue"
+        },
+        "package": {
+          "Choice": "5mm"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          36.829998,
+          8.889999,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    }
+  ],
+  "traces": [],
+  "wires": [
+    {
+      "a": {
+        "part": 2,
+        "pad": "f13"
+      },
+      "b": {
+        "part": 2,
+        "pad": "B+10"
+      },
+      "color": [
+        200,
+        40,
+        40
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "i14"
+      },
+      "b": {
+        "part": 2,
+        "pad": "B-10"
+      },
+      "color": [
+        30,
+        30,
+        30
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "B+34"
+      },
+      "b": {
+        "part": 2,
+        "pad": "a42"
+      },
+      "color": [
+        200,
+        40,
+        40
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "a47"
+      },
+      "b": {
+        "part": 2,
+        "pad": "T-38"
+      },
+      "color": [
+        30,
+        30,
+        30
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "T-24"
+      },
+      "b": {
+        "part": 2,
+        "pad": "B-24"
+      },
+      "color": [
+        30,
+        30,
+        30
+      ],
+      "awg": 22
+    }
+  ],
+  "settings": {
+    "conductor_resistance": false,
+    "tolerances": false,
+    "max_step": 0.00005,
+    "mcu_quantum": 0.00005,
+    "min_edge_step": 4e-6,
+    "speed": 1.0
+  },
+  "next_id": 6
+}

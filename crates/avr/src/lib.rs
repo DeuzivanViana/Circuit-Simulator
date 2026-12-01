@@ -18,9 +18,11 @@ pub mod decode;
 pub mod hex;
 pub mod i2c;
 pub mod mcu;
+pub mod mpu6050;
 pub mod peripherals;
 pub mod ssd1306;
 
 pub use i2c::{I2cSlave, Ssd1306Handle};
+pub use mpu6050::{Mpu6050, Mpu6050Handle};
 pub use mcu::{Mcu, McuKind, PinDrive, PinId, StopReason};
 pub use ssd1306::Ssd1306;

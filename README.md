@@ -1,6 +1,6 @@
 # Circuit Simulator
 
-A 3D electronics bench for real projects. You place real components with millimetre-accurate footprints on boards, wire them up and power them. The circuit then runs in real time: an analog circuit solver, cycle-accurate AVR microcontrollers running real Arduino firmware (`.hex`), an emulated SSD1306 OLED, and Box3D rotor mechanics for servos and drone motors.
+A 3D electronics bench for real projects. You place real components with millimetre-accurate footprints on boards and breadboards, wire them up and power them. The circuit then runs in real time: an analog circuit solver, cycle-accurate AVR microcontrollers running real Arduino firmware (`.hex`), an emulated SSD1306 OLED and MPU-6050 IMU, simulated 433 MHz and RC radio links, and Box3D mechanics for servos, motors and whole quadcopters that you can fly.
 
 Written in Rust. Rendering uses raylib (custom PBR shaders, shadow mapping) and the interface uses Dear ImGui with docking. MIT licensed.
 
@@ -33,10 +33,27 @@ The release binary needs glibc 2.30 or newer (Debian 11, 12 and 13, Ubuntu 20.04
 | Ctrl+Z / Ctrl+Y, Ctrl+D | Undo / redo, duplicate |
 | Ctrl+S / Ctrl+O / Ctrl+N | Save / open / new project |
 | F5, V | Run or pause, voltage overlay |
+| G | Flight mode (benches with an RC receiver), see below |
+
+### Flight mode
+
+Press **G** (or *▲ Fly* in the toolbar) on a bench with an `rc_receiver`, such as the *Flyable quadcopter* example. The keyboard becomes the RC transmitter that feeds the receiver's PPM output, and the camera chases the airframe over an open field.
+
+| Input | Stick |
+|---|---|
+| Enter | Arm / disarm (arming needs the throttle low) |
+| W / S | Throttle up / down (it stays where you leave it; Shift = fine), X cuts it |
+| ← → / ↑ ↓ | Roll / pitch |
+| A / D | Yaw |
+| M | Angle (self-levelling) / acro mode |
+| Mouse wheel | Chase distance |
+| G or Esc | Leave flight mode (disarms) |
+
+A gamepad, or a USB RC transmitter that shows up as one, works too: left stick throttle and yaw, right stick roll and pitch, A arms, Y switches the mode. The HUD shows the stick positions, altitude, speed, thrust-to-weight ratio and tilt.
 
 ## Workflow
 
-1. **Add a board**: *Add → Perfboard / PCB*. A board is a group. Its parts move with it, and copper traces stay on it.
+1. **Add a board**: *Add → Perfboard / PCB*, or *Add → Breadboard* (830, 400 or 170 tie points). A board is a group. Its parts move with it, and copper traces stay on it. On a breadboard, parts snap to the holes, and every pin that lands in a hole joins that hole's spring clip (5-hole strips on each side of the channel, full-length power rails). Jumper wires plug into the holes with Dupont housings.
 2. **Place parts** from the *Library* panel. Components that need a board, such as resistors, show a red ghost when you hover over the desk. Free-standing parts, such as the bench supply, batteries, motors and modules, can go anywhere.
 3. **Connect**:
    - *Trace* (3) draws copper between two pads on the same board.
@@ -58,7 +75,10 @@ Firmware runs exactly as compiled, with nothing interpreted:
 3. Select the microcontroller and choose the file in *Properties → Firmware*. Either copy the `.hex` into `assets/firmware/`, where it shows up in the list, or type its full path and press *Load*.
 4. After recompiling, press *Reset* to reload it.
 
-`firmware/` contains the example sketches and `build.sh`, which builds them with avr-gcc and the Arduino AVR core.
+`firmware/` contains the example sketches and `build.sh`, which builds them with avr-gcc and the Arduino AVR core:
+
+- `rf_tx` / `rf_rx`: two Nanos talking over 433 MHz modules. Packets have a preamble, a start byte and a checksum, the receiver shows them on the OLED.
+- `quad_fc`: a small flight controller for the quadcopter. It reads PPM on INT0, runs the MPU-6050 over I²C, uses a complementary filter, angle and rate PIDs and an X mixer with desaturation, and drives four ESCs with 1000–2000 µs pulses from Timer1 and Timer2.
 
 ## What is simulated
 
@@ -70,9 +90,11 @@ Firmware runs exactly as compiled, with nothing interpreted:
   - batteries with internal resistance, a bench supply with CV/CC;
   - relays (coil inductance, pull-in/drop-out), DC motors (back-EMF, inertia, friction);
   - an ESC with a brushless motor and propeller load.
-- **Microcontrollers (`crates/avr`)**: a cycle-counted AVR core (ATmega328P at 16 MHz, ATtiny85 at 16.5 MHz) with GPIO, timers and PWM, the USART (serial monitor), ADC, TWI (I²C), EEPROM and interrupts. Pins are mixed-signal: outputs drive the analog circuit through their real output resistance, and inputs read real voltages with thresholds.
+- **Microcontrollers (`crates/avr`)**: a cycle-counted AVR core (ATmega328P at 16 MHz, ATtiny85 at 16.5 MHz) with GPIO, timers and PWM, the USART, ADC, TWI (I²C), EEPROM and interrupts. Pins are mixed-signal: outputs drive the analog circuit through their real output resistance, and inputs read real voltages with thresholds. The USART works at bit level: TX produces the real waveform on PD1, and RX samples PD0 when something is wired to it (otherwise the serial monitor feeds it).
 - **SSD1306 OLED**: the controller is emulated from the I²C bytes the firmware sends, including init sequence, addressing modes, contrast, inversion and remap. The panel current depends on how many pixels are lit.
-- **Mechanics**: Box3D rigid bodies on revolute joints for DC-motor rotors, servo output shafts (joint motor with the datasheet speed and stall torque) and drone propellers.
+- **MPU-6050 (GY-521)**: register-level model (WHO_AM_I, sleep, DLPF, full-scale ranges, burst reads). On a flying airframe it measures the body's real specific force and rotation rates, with noise and a per-chip gyro bias.
+- **Radio**: the RF field itself is not solved, but the links behave like the real modules. A 433 MHz ASK transmitter (FS1000A) keys its carrier while DATA is high. Every powered receiver (XY-MK-5V) on the same frequency reproduces it, with a ~40 µs bandwidth limit, and with AGC noise when no carrier is present, so firmware must frame its packets. The RC receiver outputs an 8-channel PPM frame (22.5 ms) from the keyboard or gamepad sticks.
+- **Mechanics**: Box3D rigid bodies on revolute joints for DC-motor rotors, servo output shafts (joint motor with the datasheet speed and stall torque) and drone propellers. A board of kind *airframe* is a free rigid body whose mass and inertia come from the parts on it. Each propeller pushes it with thrust `ct·ω²` at its motor and twists it with the motor's reaction torque. Quadratic air drag and the ground are included.
 - **Copper**: optionally, every trace and jumper wire becomes a resistor computed from its length, width, copper weight and wire gauge (*Simulation → Copper & wire resistance*). Component tolerances can be enabled too.
 - **Threads**: the simulation runs on its own thread, paced against the wall clock. The UI reads lock-free snapshots.
 
@@ -80,11 +102,12 @@ Firmware runs exactly as compiled, with nothing interpreted:
 
 This is the first usable version. These parts are not done yet:
 
-- **ESP32**: modelled electrically only (3.3 V supply current). Xtensa firmware is not executed.
+- **ESP32** (WROOM module and the 30-pin DevKit V1): modelled electrically only (USB/VIN supply, AMS1117, supply current, power LED). Xtensa firmware is not executed, so the GPIOs stay high-impedance.
 - **ATtiny85 USI** (hardware I²C/SPI) is not emulated. The Digispark example bit-bangs I²C. SPI on the ATmega328P is not emulated either.
 - **The CH340 / V-USB USB-serial bridges** are not modelled. The serial monitor talks to the MCU's UART directly.
 - **There is no Gerber/PCBWay export** and no geometric DRC yet. The project format (JSON) already stores board outlines, pads, traces and copper weight for that.
-- **Drones** spin their propellers and report thrust, but free flight of a whole airframe is not implemented.
+- **Flight**: the airframe is one rigid body. Frame flex, propeller wash, ground effect and wind are not modelled. Without GPS or a barometer the example drifts slowly, like a real angle-mode quad.
+- **Radio range**: links work at any distance and through anything. There is no path loss or interference between different transmitters on the same frequency.
 - **Shortcuts and clicks**: very short key taps or clicks can be missed at low frame rates.
 
 ## Project layout
@@ -95,9 +118,9 @@ crates/avr       AVR core, peripherals, SSD1306 controller, Intel HEX loader
 crates/library   component catalogue: parameters, variants, 3D footprints, electrical build
 crates/project   bench model, netlist extraction, runtime, Box3D mechanics, worker thread, examples
 crates/app       raylib renderer, camera, Dear ImGui backend and panels, editor
-assets/          fonts (Inter, JetBrains Mono, SIL OFL) and example firmware
+assets/          fonts (Inter, JetBrains Mono, SIL OFL), example firmware, part models (glTF)
 firmware/        example Arduino sketches and their build script
-tools/           packaging scripts
+tools/           packaging scripts; tools/blender/make_models.py generates the part models
 ```
 
 ### Adding a component
@@ -105,7 +128,7 @@ tools/           packaging scripts
 Add a `ComponentDef` to a file in `crates/library/src/parts/`. A definition has:
 
 - parameters and variants (`ParamSpec`);
-- a footprint made of primitives in millimetres, with pads;
+- a footprint made of primitives in millimetres, with pads. A primitive can also be a detailed model (`Primitive::model`) generated in Blender by `tools/blender/make_models.py` (`blender -b --factory-startup -P tools/blender/make_models.py -- assets/models crates/library/src/models.rs`);
 - a `build` function that stamps engine devices between its pins.
 
 The library, editor, netlist and renderer pick it up automatically.

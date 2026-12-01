@@ -3,7 +3,7 @@
 
 use cs_library::{Library, ParamValue};
 
-use crate::model::{footprint_of, Id, PadRef, Project, SolderMask};
+use crate::model::{footprint_of, BoardKind, Id, PadRef, Project, SolderMask};
 
 /// Catalogue entry.
 pub struct Example {
@@ -22,6 +22,10 @@ pub fn all() -> Vec<Example> {
         Example { id: "digispark_oled", title: "Digispark ATtiny85 + OLED", description: "Replica of the Digispark board (ATtiny85 @ 16.5 MHz, USB power path, LEDs) running real firmware: software I²C to an SSD1306 OLED, LED on P1.", build: digispark_oled },
         Example { id: "nano_oled_pot", title: "Arduino Nano + OLED + pot", description: "Replica of the Arduino Nano (ATmega328P TQFP-32, AMS1117, 16 MHz) running the official Arduino core. Pot on A0, PWM LED on D9, button on D2, OLED on A4/A5, Serial at 115200.", build: nano_oled_pot },
         Example { id: "nano_servo_esc", title: "Nano: servo + drone motor", description: "Nano generating servo and ESC pulses with Timer1. 3S LiPo powers a 2204 2300 KV motor with a 5045 prop; the pot sets angle and throttle. Mechanics in Box3D.", build: nano_servo_esc },
+        Example { id: "rf_link", title: "433 MHz radio link (2 Nanos)", description: "Two Arduino Nanos on breadboards: one sends its pot and button through an FS1000A transmitter (UART 2400 baud, framed packets with checksum), the other receives them with an XY-MK-5V, shows them on an OLED, dims an LED and logs to Serial. The UART bits really travel over the pins and the radio link.", build: rf_link },
+        Example { id: "breadboard_555", title: "555 flasher on a breadboard", description: "NE555 astable built on a half breadboard: the DIP straddles the centre channel, power from the rails. Same circuit as the soldered version.", build: breadboard_555 },
+        Example { id: "esp32_breadboard", title: "ESP32 DevKit on a breadboard", description: "ESP32 DevKit V1 on a full breadboard powered from its USB port (click it). Only the power path is simulated: Xtensa firmware does not run yet.", build: esp32_breadboard },
+        Example { id: "quad_flight", title: "Flyable quadcopter", description: "250 mm X quad: ATmega328P flight controller (real firmware: PPM decoding, MPU-6050 over I²C, complementary filter, cascaded PID, 488 Hz ESC PWM), four 2204 motors on 5\" props, 3S LiPo. The airframe is a free Box3D rigid body pushed by the propellers. Press Fly, arm with Enter, climb with W.", build: quad_flight },
         Example { id: "nano_blink", title: "Arduino Nano blink", description: "The classic: D13 LED toggling every 500 ms, powered from USB, log on the serial monitor.", build: nano_blink },
     ]
 }
@@ -35,6 +39,7 @@ pub struct Bench<'a> {
     pub p: Project,
     pub lib: &'a Library,
     board: Option<Id>,
+    bb_size: String,
 }
 
 pub fn num(v: f64) -> ParamValue {
@@ -59,7 +64,7 @@ impl<'a> Bench<'a> {
     pub fn new(lib: &'a Library, name: &str, description: &str) -> Self {
         let mut p = Project::new(name);
         p.description = description.to_string();
-        Self { p, lib, board: None }
+        Self { p, lib, board: None, bb_size: "830".into() }
     }
 
     /// Start a new board; following `part` calls place on it.
@@ -71,6 +76,37 @@ impl<'a> Bench<'a> {
         b.holes = vec![];
         self.board = Some(id);
         id
+    }
+
+    /// Start a solderless breadboard; following `part` calls place on it. Returns the
+    /// contact-strip part (its pads are the holes: "a1".."j63", "T+1", "B-7"...).
+    pub fn breadboard(&mut self, size: &str, pos: [f32; 3]) -> Id {
+        let id = self.p.add_breadboard(self.lib, size);
+        self.p.board_mut(id).unwrap().position = pos;
+        self.board = Some(id);
+        self.bb_size = size.to_string();
+        self.p.breadboard_contacts(id).unwrap().id
+    }
+
+    /// Board-local x of breadboard column `n` (1-based) on the current breadboard.
+    pub fn col(&self, n: f32) -> f32 {
+        let l = cs_library::parts::breadboard::layout(&self.bb_size);
+        (n - 1.0 - (l.columns as f32 - 1.0) * 0.5) * cs_library::parts::breadboard::PITCH
+    }
+
+    /// Board-local y of breadboard row 'a'..'j'.
+    pub fn row(&self, r: char) -> f32 {
+        let i = (r as u8 - b'a') as f32;
+        if i < 5.0 {
+            3.81 + (4.0 - i) * 2.54
+        } else {
+            -3.81 - (i - 5.0) * 2.54
+        }
+    }
+
+    /// Rail hole of the current breadboard nearest to column `col`.
+    pub fn rail(&self, rail: &str, col: usize) -> String {
+        cs_library::parts::breadboard::rail_hole(&self.bb_size, rail, col)
     }
 
     /// Subsequent parts stand on the bench (world coordinates).
@@ -126,6 +162,11 @@ impl<'a> Bench<'a> {
         for w in pads.windows(2) {
             self.track_w(w[0], w[1], 0.6);
         }
+    }
+
+    /// Jumper wire with pads given by name (breadboard holes built at run time).
+    pub fn jumper(&mut self, a: (Id, String), b: (Id, String), color: [u8; 3]) {
+        self.wire((a.0, &a.1), (b.0, &b.1), color);
     }
 
     pub fn wire(&mut self, a: (Id, &str), b: (Id, &str), color: [u8; 3]) {
@@ -418,5 +459,205 @@ fn nano_servo_esc(lib: &Library) -> Project {
 fn nano_blink(lib: &Library) -> Project {
     let mut b = Bench::new(lib, "Arduino Nano blink", "Blink with Serial output at 9600 baud.");
     nano_board(&mut b, [0.0, 0.0, 3.0], "nano_blink.hex");
+    b.finish()
+}
+
+fn rf_link(lib: &Library) -> Project {
+    let mut b = Bench::new(
+        lib,
+        "433 MHz radio link",
+        "Left: transmitter Nano. Turn its pot (scroll) or hold its button; the values travel over the 433 MHz link to the receiver Nano on the right, which shows them on the OLED, dims the LED on D6 and lights the LED on D4. Open the serial monitor of U2 (the receiver) for the log. The receiver outputs noise when no carrier is present; the packet framing rejects it.",
+    );
+    // ---- Transmitter station.
+    let (_, tj1, tj2) = nano_board(&mut b, [-75.0, -48.0, 3.0], "rf_tx.hex");
+    let tbb = b.breadboard("400", [-75.0, 20.0, 0.0]);
+    let (y_a, y_b) = (b.row('a'), b.row('b'));
+    let tx = b.part("rf_tx_433", b.col(5.0), y_b, 0.0, &[]);
+    let rv = b.part("potentiometer", b.col(13.0), y_a + 6.5, 0.0, &[("value", num(10e3)), ("position", num(30.0))]);
+    let sw = b.part("push_button", b.col(19.0), 0.0, 90.0, &[]);
+    let _ = (tx, rv, sw);
+    b.desk();
+    let h = |c: char, n: usize| format!("{c}{n}");
+    b.jumper((tj2, "12".into()), (tbb, b.rail("T+", 1)), RED);
+    b.jumper((tj2, "14".into()), (tbb, b.rail("T-", 1)), BLACK);
+    b.jumper((tbb, b.rail("T+", 30)), (tbb, b.rail("B+", 30)), RED);
+    b.jumper((tbb, b.rail("T-", 29)), (tbb, b.rail("B-", 29)), BLACK);
+    // FS1000A: DATA col 4, VCC col 5, GND col 6.
+    b.jumper((tbb, h('a', 5)), (tbb, b.rail("T+", 5)), RED);
+    b.jumper((tbb, h('a', 6)), (tbb, b.rail("T-", 7)), BLACK);
+    b.jumper((tj1, "1".into()), (tbb, h('a', 4)), YELLOW);
+    // Pot: A col 12 -> GND, W col 13 -> A0, B col 14 -> 5 V.
+    b.jumper((tbb, h('e', 12)), (tbb, b.rail("B-", 11)), BLACK);
+    b.jumper((tbb, h('e', 14)), (tbb, b.rail("B+", 15)), RED);
+    b.jumper((tbb, h('c', 13)), (tj2, "4".into()), ORANGE);
+    // Button across the channel: col 20 -> D2 (INPUT_PULLUP), col 18 -> GND.
+    b.jumper((tbb, h('a', 20)), (tj1, "5".into()), WHITE);
+    b.jumper((tbb, h('j', 18)), (tbb, b.rail("B-", 18)), BLACK);
+
+    // ---- Receiver station.
+    let (_, rj1, rj2) = nano_board(&mut b, [75.0, -48.0, 3.0], "rf_rx.hex");
+    let rbb = b.breadboard("400", [75.0, 20.0, 0.0]);
+    let (y_b, y_d) = (b.row('b'), b.row('d'));
+    let rx = b.part("rf_rx_433", b.col(4.5), y_b, 0.0, &[]);
+    // OLED header in row j; the module overhangs the front edge with the glass upright.
+    let oled = b.part("oled_ssd1306", b.col(21.5), b.row('j') - 12.4, 0.0, &[]);
+    let r1 = b.part("resistor", b.col(12.0), y_d, 0.0, &[("value", num(220.0))]);
+    let d1 = b.part("led", b.col(14.5), y_b, 0.0, &[("color", choice("Green"))]);
+    let r2 = b.part("resistor", b.col(19.0), y_d, 0.0, &[("value", num(220.0))]);
+    let d2 = b.part("led", b.col(21.5), y_b, 0.0, &[("color", choice("Red"))]);
+    let _ = (rx, oled, r1, d1, r2, d2);
+    b.desk();
+    b.jumper((rj2, "12".into()), (rbb, b.rail("T+", 1)), RED);
+    b.jumper((rj2, "14".into()), (rbb, b.rail("T-", 1)), BLACK);
+    // Receiver: VCC col 3, DATA cols 4/5, GND col 6.
+    b.jumper((rbb, h('a', 3)), (rbb, b.rail("T+", 3)), RED);
+    b.jumper((rbb, h('a', 6)), (rbb, b.rail("T-", 7)), BLACK);
+    b.jumper((rbb, h('e', 4)), (rj1, "2".into()), YELLOW);
+    // LEDs: D6 -> R1 (cols 10..14) -> green LED (14/15); D4 -> R2 (17..21) -> red LED (21/22).
+    b.jumper((rj1, "9".into()), (rbb, h('e', 10)), GREEN);
+    b.jumper((rbb, h('a', 15)), (rbb, b.rail("T-", 15)), BLACK);
+    b.jumper((rj1, "7".into()), (rbb, h('e', 17)), WHITE);
+    b.jumper((rbb, h('a', 22)), (rbb, b.rail("T-", 22)), BLACK);
+    // OLED (row j: GND 20, VCC 21, SCL 22, SDA 23), powered straight from the Nano.
+    b.jumper((rbb, h('f', 20)), (rj2, "14".into()), BLACK);
+    b.jumper((rbb, h('g', 21)), (rj2, "12".into()), RED);
+    b.jumper((rbb, h('h', 22)), (rj2, "9".into()), YELLOW);
+    b.jumper((rbb, h('i', 23)), (rj2, "8".into()), BLUE);
+    b.finish()
+}
+
+fn breadboard_555(lib: &Library) -> Project {
+    let mut b = Bench::new(lib, "555 flasher on a breadboard", "NE555 astable on a half breadboard, powered by a 9 V battery through the rails. Change R2 or C1 in the properties to change the rate.");
+    let bb = b.breadboard("400", [0.0, 0.0, 0.0]);
+    let h = |c: char, n: usize| format!("{c}{n}");
+    // DIP-8 across the channel: pins 1-4 in row f (cols 10..13), 8-5 in row e.
+    let u = b.part("timer555", b.col(11.5), 0.0, 0.0, &[]);
+    let r1 = b.part("resistor", b.col(16.0), b.row('b'), 0.0, &[("value", num(1e3))]);
+    let r2 = b.part("resistor", b.col(16.0), b.row('i'), 0.0, &[("value", num(47e3))]);
+    let c1 = b.part("capacitor_electrolytic", b.col(6.5), b.row('i'), 0.0, &[("value", num(10e-6)), ("voltage", choice("16V"))]);
+    let r3 = b.part("resistor", b.col(22.0), b.row('h'), 0.0, &[("value", num(470.0))]);
+    let d1 = b.part("led", b.col(24.5), b.row('j'), 0.0, &[("color", choice("Yellow"))]);
+    let _ = (u, r1, r2, c1, r3, d1);
+    b.desk();
+    let bat = b.part("battery", -70.0, 0.0, 90.0, &[("type", choice("9V PP3"))]);
+    b.wire((bat, "+"), (bb, &b.rail("T+", 1)), RED);
+    b.wire((bat, "-"), (bb, &b.rail("B-", 1)), BLACK);
+    b.jumper((bb, b.rail("T-", 2)), (bb, b.rail("B-", 2)), BLACK);
+    b.jumper((bb, b.rail("T+", 28)), (bb, b.rail("B+", 28)), RED);
+    // Read the 555 pin columns from the footprint so the wiring follows the package.
+    let pin_col = |b: &Bench, name: &str| -> (usize, bool) {
+        let pr = b.p.part(u).unwrap();
+        let fp = crate::model::footprint_of(b.lib, pr).unwrap();
+        let p = fp.pads.iter().find(|p| p.label == name || p.name == name).unwrap();
+        let x = pr.placement.pos[0] + p.pos[0];
+        let l = cs_library::parts::breadboard::layout(&b.bb_size);
+        let n = (x / 2.54 + (l.columns as f32 - 1.0) * 0.5).round() as usize + 1;
+        (n, p.pos[1] + pr.placement.pos[1] > 0.0)
+    };
+    let top = |n: (usize, bool), r: char| -> String { format!("{}{}", if n.1 { r } else { (b'j' - (r as u8 - b'a')) as char }, n.0) };
+    let (vcc, gnd, rst, out) = (pin_col(&b, "VCC"), pin_col(&b, "GND"), pin_col(&b, "RESET"), pin_col(&b, "OUT"));
+    let (dis, thr, trg, ctl) = (pin_col(&b, "DISCH"), pin_col(&b, "THRES"), pin_col(&b, "TRIG"), pin_col(&b, "CTRL"));
+    let _ = ctl;
+    b.jumper((bb, top(vcc, 'a')), (bb, b.rail(if vcc.1 { "T+" } else { "B+" }, vcc.0)), RED);
+    b.jumper((bb, top(rst, 'a')), (bb, b.rail(if rst.1 { "T+" } else { "B+" }, rst.0)), RED);
+    b.jumper((bb, top(gnd, 'a')), (bb, b.rail(if gnd.1 { "T-" } else { "B-" }, gnd.0)), BLACK);
+    // R1: 5 V (col 14 top) to DISCH; R2: DISCH to THRES/TRIG; C1 from THRES to GND.
+    b.jumper((bb, h('a', 14)), (bb, b.rail("T+", 14)), RED);
+    b.jumper((bb, h('c', 18)), (bb, top(dis, 'c')), ORANGE);
+    b.jumper((bb, top(dis, 'd')), (bb, h('g', 14)), ORANGE);
+    b.jumper((bb, h('g', 18)), (bb, top(thr, 'c')), BLUE);
+    b.jumper((bb, top(thr, 'd')), (bb, top(trg, 'b')), BLUE);
+    b.jumper((bb, h('g', 6)), (bb, top(trg, 'c')), BLUE);
+    b.jumper((bb, h('h', 7)), (bb, b.rail("B-", 7)), BLACK);
+    // OUT -> R3 (col 20..24) -> LED (24/25) -> GND.
+    b.jumper((bb, top(out, 'b')), (bb, h('g', 20)), GREEN);
+    b.jumper((bb, h('f', 25)), (bb, b.rail("B-", 25)), BLACK);
+    b.finish()
+}
+
+fn esp32_breadboard(lib: &Library) -> Project {
+    let mut b = Bench::new(lib, "ESP32 DevKit on a breadboard", "Click the DevKit (or tick 'USB cable plugged') to power it from USB: the AMS1117 makes 3.3 V and the power LED lights. A 3.3 V rail feeds an LED through 330 Ω. Firmware is not executed yet.");
+    let bb = b.breadboard("830", [0.0, 0.0, 0.0]);
+    // Rows b and j (25.4 mm apart): one row free on the top side, none at the bottom.
+    let esp = b.part("esp32_devkit", b.col(20.0), (b.row('b') + b.row('j')) * 0.5, 0.0, &[("plugged", flag(true))]);
+    let r = b.part("resistor", b.col(44.0), b.row('c'), 0.0, &[("value", num(330.0))]);
+    let d = b.part("led", b.col(46.5), b.row('c'), 0.0, &[("color", choice("Blue"))]);
+    let _ = (r, d);
+    b.desk();
+    let _ = esp;
+    // 3V3 is the right-hand pin 15 of the bottom row (column 20 - 7 = 13 in row j).
+    let h = |c: char, n: usize| format!("{c}{n}");
+    b.jumper((bb, h('f', 13)), (bb, b.rail("B+", 13)), RED);
+    b.jumper((bb, h('i', 14)), (bb, b.rail("B-", 14)), BLACK);
+    b.jumper((bb, b.rail("B+", 42)), (bb, h('a', 42)), RED);
+    b.jumper((bb, h('a', 47)), (bb, b.rail("T-", 47)), BLACK);
+    b.jumper((bb, b.rail("T-", 30)), (bb, b.rail("B-", 30)), BLACK);
+    b.finish()
+}
+
+fn quad_flight(lib: &Library) -> Project {
+    let mut b = Bench::new(
+        lib,
+        "Flyable quadcopter",
+        "Press Fly (G) to take the RC transmitter: Enter arms (wait for the LED to stop blinking: gyro calibration), W / S throttle, arrows pitch and roll, A / D yaw, M toggles angle / acro mode. A gamepad works too. The flight controller runs real firmware on the ATmega328P; the MPU-6050 measures the Box3D rigid body.",
+    );
+    let legs = 34.0;
+    let fc = b.board("Flight controller (airframe)", [64.0, 64.0], [0.0, 0.0, legs], SolderMask::Black);
+    b.p.board_mut(fc).unwrap().kind = BoardKind::Airframe;
+    b.p.board_mut(fc).unwrap().corner_radius = 4.0;
+    b.part("quad_frame", 0.0, 0.0, 45.0, &[("legs", num(f64::from(legs)))]);
+    // Motors on the arm ends, ESC leads pointing to the centre.
+    let r = cs_library::parts::aero::WHEELBASE * 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+    let mut motors = Vec::new();
+    for (x, y, spin) in [(r, r, "CCW"), (r, -r, "CW"), (-r, -r, "CCW"), (-r, r, "CW")] {
+        let a = y.atan2(x).to_degrees();
+        let m = b.part("quad_motor", x, y, a - 90.0, &[("spin", choice(spin))]);
+        b.p.part_mut(m).unwrap().placement.pos[2] = -1.6;
+        motors.push(m);
+    }
+    // LiPo strapped under the arms.
+    let bat = b.part("battery", 0.0, 0.0, 0.0, &[("type", choice("LiPo 3S 2200mAh"))]);
+    b.p.part_mut(bat).unwrap().placement.pos[2] = -32.5;
+    // Flight controller electronics on the centre PCB.
+    let u = b.part("atmega328p", 0.0, 13.0, 45.0, &[("package", choice("TQFP-32")), ("firmware", choice("quad_fc.hex"))]);
+    let y = b.part("crystal", -14.0, 13.0, 90.0, &[("freq", choice("16MHz"))]);
+    let cy1 = b.part("capacitor_ceramic", -10.0, 19.0, 90.0, &[("value", num(22e-12)), ("package", choice("0603")), ("dielectric", choice("C0G"))]);
+    let cy2 = b.part("capacitor_ceramic", -10.0, 7.0, 90.0, &[("value", num(22e-12)), ("package", choice("0603")), ("dielectric", choice("C0G"))]);
+    let c1 = b.part("capacitor_ceramic", 8.0, 21.0, 0.0, &[("value", num(100e-9)), ("package", choice("0603"))]);
+    let rrst = b.part("resistor", 9.0, 5.0, 0.0, &[("value", num(10e3)), ("package", choice("0603"))]);
+    let reg = b.part("regulator", 21.0, 15.0, 90.0, &[("part", choice("AMS1117-5.0"))]);
+    let cin = b.part("capacitor_ceramic", 26.0, 6.0, 90.0, &[("value", num(10e-6)), ("package", choice("0805")), ("dielectric", choice("X5R"))]);
+    let cout = b.part("capacitor_ceramic", 16.0, 6.0, 90.0, &[("value", num(10e-6)), ("package", choice("0805")), ("dielectric", choice("X5R"))]);
+    let rl = b.part("resistor", -20.0, 24.0, 0.0, &[("value", num(1e3)), ("package", choice("0603"))]);
+    let dl = b.part("led", -24.0, 20.0, 90.0, &[("color", choice("Green")), ("package", choice("0603"))]);
+    let imu = b.part("mpu6050", 0.0, -14.0, 0.0, &[]);
+    let rx = b.part("rc_receiver", 18.0, -14.0, 0.0, &[]);
+    let pdb = b.part("screw_terminal", -24.0, -10.0, 90.0, &[]);
+    let esc = b.part("pin_header", 0.0, 28.5, 0.0, &[("pins", num(4.0)), ("labels", choice("M1,M2,M3,M4"))]);
+    // TQFP-32: 13 PB1/D9, 14 PB2/D10, 15 PB3/D11, 1 PD3/D3, 32 PD2/INT0, 27 SDA, 28 SCL,
+    // 17 PB5/D13, 29 RESET, 4/6/18 VCC, 3/5/21 GND, 7/8 XTAL.
+    b.net(&[(u, "13"), (esc, "1")]);
+    b.net(&[(u, "14"), (esc, "2")]);
+    b.net(&[(u, "15"), (esc, "3")]);
+    b.net(&[(u, "1"), (esc, "4")]);
+    b.net(&[(u, "32"), (rx, "PPM")]);
+    b.net(&[(u, "27"), (imu, "SDA")]);
+    b.net(&[(u, "28"), (imu, "SCL")]);
+    b.net(&[(u, "17"), (rl, "1")]);
+    b.net(&[(rl, "2"), (dl, "A")]);
+    b.net(&[(u, "29"), (rrst, "2")]);
+    b.net(&[(u, "7"), (y, "1"), (cy1, "1")]);
+    b.net(&[(u, "8"), (y, "2"), (cy2, "1")]);
+    b.power_net(&[(pdb, "1"), (cin, "1"), (reg, "IN")]);
+    b.power_net(&[(reg, "2"), (cout, "1"), (u, "4"), (u, "6"), (u, "18"), (c1, "1"), (rrst, "1"), (imu, "VCC"), (rx, "VCC")]);
+    b.power_net(&[(pdb, "2"), (cin, "2"), (reg, "GND"), (cout, "2"), (u, "3"), (u, "5"), (u, "21"), (c1, "2"), (cy1, "2"), (cy2, "2"), (dl, "K"), (imu, "GND"), (rx, "GND")]);
+    // Soldered leads: battery to the power terminal, motors to the battery and ESC header.
+    b.wire((bat, "+"), (pdb, "1"), RED);
+    b.wire((bat, "-"), (pdb, "2"), BLACK);
+    for (i, m) in motors.iter().enumerate() {
+        b.wire((*m, "BAT+"), (bat, "+"), RED);
+        b.wire((*m, "BAT-"), (bat, "-"), BLACK);
+        b.wire((*m, "SIGNAL"), (esc, &(i + 1).to_string()), WHITE);
+    }
     b.finish()
 }

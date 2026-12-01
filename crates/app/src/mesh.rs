@@ -194,3 +194,107 @@ pub fn rounded_slab(w: f32, h: f32, r: f32) -> ffi::Mesh {
     }
     b.upload()
 }
+
+/// Smooth tube along a polyline (world coordinates, Z-up) with rounded end caps.
+/// Frames are parallel-transported along the path so the surface never twists or
+/// shows seams between segments.
+pub fn tube(points: &[[f32; 3]], radius: f32, sides: usize) -> ffi::Mesh {
+    use crate::gfx::{add3, cross3, dot3, norm3, scale3, sub3};
+    let mut b = Builder::default();
+    let n = points.len();
+    if n < 2 {
+        return b.upload();
+    }
+    let tangent = |i: usize| -> [f32; 3] {
+        let (a, c) = (points[i.saturating_sub(1)], points[(i + 1).min(n - 1)]);
+        norm3(sub3(c, a))
+    };
+    // Initial normal: any vector perpendicular to the first tangent.
+    let t0 = tangent(0);
+    let helper = if t0[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+    let mut normal = norm3(cross3(t0, helper));
+    let mut prev_t = t0;
+    let mut length = 0.0f32;
+    let ring = sides + 1;
+    for i in 0..n {
+        let t = tangent(i);
+        // Parallel transport: remove the component along the new tangent.
+        let axis = cross3(prev_t, t);
+        if crate::gfx::len3(axis) > 1e-6 {
+            normal = norm3(sub3(normal, scale3(t, dot3(normal, t))));
+        }
+        prev_t = t;
+        let binormal = cross3(t, normal);
+        if i > 0 {
+            length += crate::gfx::len3(sub3(points[i], points[i - 1]));
+        }
+        for s in 0..=sides {
+            let a = s as f32 / sides as f32 * std::f32::consts::TAU;
+            let dir = add3(scale3(normal, a.cos()), scale3(binormal, a.sin()));
+            b.vert(add3(points[i], scale3(dir, radius)), dir, [s as f32 / sides as f32, length / 10.0]);
+        }
+    }
+    for i in 0..n - 1 {
+        for s in 0..sides {
+            let a0 = (i * ring + s) as u16;
+            let a1 = a0 + 1;
+            let b0 = ((i + 1) * ring + s) as u16;
+            let b1 = b0 + 1;
+            b.quad(a0, b0, b1, a1);
+        }
+    }
+    // Hemispherical caps.
+    for (end, sign) in [(0usize, -1.0f32), (n - 1, 1.0)] {
+        let t = scale3(tangent(end), sign);
+        let c = points[end];
+        let first = (end * ring) as u16;
+        let rings = 3;
+        let mut prev: Vec<u16> = (0..=sides as u16).map(|s| first + s).collect();
+        for r in 1..=rings {
+            let phi = r as f32 / rings as f32 * std::f32::consts::FRAC_PI_2;
+            let mut cur = Vec::with_capacity(sides + 1);
+            for s in 0..=sides {
+                let base = &b.pos[((first as usize) + s) * 3..((first as usize) + s) * 3 + 3];
+                let radial = norm3(sub3([base[0], base[1], base[2]], c));
+                let dir = norm3(add3(scale3(radial, phi.cos()), scale3(t, phi.sin())));
+                cur.push(b.vert(add3(c, scale3(dir, radius)), dir, [0.0, 0.0]));
+            }
+            for s in 0..sides {
+                if sign > 0.0 {
+                    b.quad(prev[s], cur[s], cur[s + 1], prev[s + 1]);
+                } else {
+                    b.quad(prev[s], prev[s + 1], cur[s + 1], cur[s]);
+                }
+            }
+            prev = cur;
+        }
+    }
+    b.upload()
+}
+
+/// Breadboard hole openings at z = 0: `(bevels, openings)`. The bevel ring is flat but
+/// carries normals tilted towards the hole, so it shades like a chamfered entry; the
+/// openings are the dark squares inside.
+pub fn breadboard_holes(holes: &[[f32; 2]], outer: f32, inner: f32) -> (ffi::Mesh, ffi::Mesh) {
+    let mut bev = Builder::default();
+    let mut open = Builder::default();
+    let (o, i) = (outer * 0.5, inner * 0.5);
+    let s = std::f32::consts::FRAC_1_SQRT_2;
+    for h in holes {
+        let [x, y] = *h;
+        // Four trapezoids: (outer a, outer b, inner b, inner a, normal).
+        let sides: [([f32; 2], [f32; 2], [f32; 2], [f32; 2], [f32; 3]); 4] = [
+            ([-o, -o], [o, -o], [i, -i], [-i, -i], [0.0, s, s]),
+            ([o, -o], [o, o], [i, i], [i, -i], [-s, 0.0, s]),
+            ([o, o], [-o, o], [-i, i], [i, i], [0.0, -s, s]),
+            ([-o, o], [-o, -o], [-i, -i], [-i, i], [s, 0.0, s]),
+        ];
+        for (a, b, c, d, n) in sides {
+            let v: Vec<u16> = [a, b, c, d].iter().map(|p| bev.vert([x + p[0], y + p[1], 0.0], n, [0.0, 0.0])).collect();
+            bev.quad(v[0], v[1], v[2], v[3]);
+        }
+        let v: Vec<u16> = [[-i, -i], [i, -i], [i, i], [-i, i]].iter().map(|p| open.vert([x + p[0], y + p[1], 0.0], [0.0, 0.0, 1.0], [0.0, 0.0])).collect();
+        open.quad(v[0], v[1], v[2], v[3]);
+    }
+    (bev.upload(), open.upload())
+}

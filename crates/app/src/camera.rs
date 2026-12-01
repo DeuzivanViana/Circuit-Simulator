@@ -129,6 +129,34 @@ impl FlyCam {
         }
     }
 
+    /// Follow a moving target from behind `heading` (a horizontal direction), smoothly.
+    pub fn chase(&mut self, target: [f32; 3], heading: [f32; 2], distance: f32, dt: f32) {
+        self.target = None;
+        let h = norm3([heading[0], heading[1], 0.0]);
+        let h = if len3(h) > 0.5 { h } else { [0.0, 1.0, 0.0] };
+        let want = add3(sub3(target, scale3(h, distance)), [0.0, 0.0, distance * 0.38]);
+        let want = [want[0], want[1], want[2].max(target[2].max(0.0) + 40.0)];
+        // Horizontal follow is soft (the view swings round after a turn), height is
+        // stiff so a fast climb or drop never leaves the camera underneath.
+        let k = (1.0 - (-dt * 6.0).exp()).clamp(0.0, 1.0);
+        let kz = (1.0 - (-dt * 14.0).exp()).clamp(0.0, 1.0);
+        let e = sub3(want, self.pos);
+        self.pos = add3(self.pos, [e[0] * k, e[1] * k, e[2] * kz]);
+        let d = sub3(target, self.pos);
+        let yaw = d[1].atan2(d[0]);
+        let pitch = (d[2] / len3(d).max(1e-3)).clamp(-1.0, 1.0).asin();
+        let mut dy = yaw - self.yaw;
+        while dy > std::f32::consts::PI {
+            dy -= std::f32::consts::TAU;
+        }
+        while dy < -std::f32::consts::PI {
+            dy += std::f32::consts::TAU;
+        }
+        let kr = (1.0 - (-dt * 10.0).exp()).clamp(0.0, 1.0);
+        self.yaw += dy * kr;
+        self.pitch += (pitch - self.pitch) * kr;
+    }
+
     pub fn camera(&self) -> ffi::Camera3D {
         let t = add3(self.pos, self.forward());
         ffi::Camera3D { position: to_rl(self.pos), target: to_rl(t), up: v3(0.0, 1.0, 0.0), fovy: self.fov, projection: ffi::CameraProjection::CAMERA_PERSPECTIVE as i32 }

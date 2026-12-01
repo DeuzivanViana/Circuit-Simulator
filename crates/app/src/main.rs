@@ -3,6 +3,7 @@
 
 mod app;
 mod camera;
+mod fly;
 mod gfx;
 mod imgui_rl;
 mod mesh;
@@ -133,14 +134,21 @@ fn main() {
             ui::global_shortcuts(ui, &mut st, &mut app);
             ui::draw(ui, &gui.fonts, &mut st, &mut app);
             let io = ui.io();
-            (io.want_capture_mouse, io.want_capture_keyboard || io.want_text_input)
+            let (want_mouse, text) = (io.want_capture_mouse, io.want_text_input);
+            // A click in the 3D view takes the keyboard back from the panels (keyboard
+            // navigation would otherwise keep the last focused panel capturing keys).
+            if !want_mouse && unsafe { ffi::IsMouseButtonPressed(0) || ffi::IsMouseButtonPressed(1) } {
+                unsafe { imgui::sys::igSetWindowFocus_Nil() };
+            }
+            let nav_focus = io.want_capture_keyboard && io.nav_visible;
+            (want_mouse, text || nav_focus)
         };
         let t1 = std::time::Instant::now();
         app.update(dt, !want_mouse, !want_keys);
         let t2 = std::time::Instant::now();
         unsafe {
             ffi::BeginDrawing();
-            ffi::ClearBackground(theme::BG0);
+            ffi::ClearBackground(if app.flying { theme::SKY_OUTDOOR } else { theme::BG0 });
         }
         app.render_3d();
         let t3 = std::time::Instant::now();

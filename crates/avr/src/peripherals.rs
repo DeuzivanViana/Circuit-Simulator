@@ -426,6 +426,14 @@ pub struct Usart {
     rx_data: u8,
     /// Bytes transmitted by the firmware (drained by the host).
     pub tx_log: Vec<u8>,
+    /// Receive from the RXD pin level (something electrical drives it) instead of the
+    /// host queue (serial monitor).
+    pub rx_electrical: bool,
+    /// Receiver shift state: (next bit index 0..=8, cycles to its sampling point, data).
+    rx_shift: Option<(u8, u32, u8)>,
+    last_rx_level: bool,
+    /// Current TXD level (start bit, data LSB first, stop bit).
+    pub tx_level: bool,
 }
 
 pub const RXC: u8 = 1 << 7;
@@ -434,7 +442,22 @@ pub const UDRE: u8 = 1 << 5;
 
 impl Usart {
     pub fn new() -> Self {
-        Self { ucsra: UDRE, ucsrc: 0x06, ..Default::default() }
+        Self { ucsra: UDRE, ucsrc: 0x06, last_rx_level: true, tx_level: true, ..Default::default() }
+    }
+    pub fn bit_cycles(&self) -> u32 {
+        let div = if self.ucsra & 0x02 != 0 { 8 } else { 16 };
+        div * (u32::from(self.ubrr) + 1)
+    }
+    fn compute_tx_level(&self) -> bool {
+        if !self.tx_shift_busy {
+            return true;
+        }
+        let elapsed = self.frame_cycles().saturating_sub(self.tx_countdown);
+        match elapsed / self.bit_cycles().max(1) {
+            0 => false,
+            b @ 1..=8 => (self.tx_current >> (b - 1)) & 1 != 0,
+            _ => true,
+        }
     }
     pub fn frame_cycles(&self) -> u32 {
         let div = if self.ucsra & 0x02 != 0 { 8 } else { 16 };
@@ -469,7 +492,43 @@ impl Usart {
         self.ucsra &= !RXC;
         self.rx_data
     }
-    pub fn tick(&mut self, cycles: u32) {
+    /// Advance by `cycles`. `rx_level` is the logic level on RXD. Returns true when the
+    /// TXD level changed.
+    pub fn tick(&mut self, cycles: u32, rx_level: bool) -> bool {
+        if self.rx_electrical && self.rx_enabled() {
+            let bit = self.bit_cycles();
+            match self.rx_shift {
+                None => {
+                    if self.last_rx_level && !rx_level {
+                        // Start bit: sample the data bits in the middle of each bit.
+                        self.rx_shift = Some((0, bit + bit / 2, 0));
+                    }
+                }
+                Some((n, wait, data)) => {
+                    if wait > cycles {
+                        self.rx_shift = Some((n, wait - cycles, data));
+                    } else if n < 8 {
+                        let d = data | (u8::from(rx_level) << n);
+                        self.rx_shift = Some((n + 1, wait + bit - cycles, d));
+                    } else {
+                        // Stop bit.
+                        if self.ucsra & RXC != 0 {
+                            self.ucsra |= 0x08; // DOR
+                        }
+                        if rx_level {
+                            self.ucsra &= !0x10;
+                        } else {
+                            self.ucsra |= 0x10; // FE
+                        }
+                        self.rx_data = data;
+                        self.ucsra |= RXC;
+                        self.rx_shift = None;
+                    }
+                }
+            }
+            self.last_rx_level = rx_level;
+        }
+        let before = self.tx_level;
         if self.tx_shift_busy {
             if self.tx_countdown > cycles {
                 self.tx_countdown -= cycles;
@@ -485,7 +544,8 @@ impl Usart {
                 }
             }
         }
-        if self.rx_enabled() && !self.rx_queue.is_empty() {
+        self.tx_level = self.compute_tx_level();
+        if !self.rx_electrical && self.rx_enabled() && !self.rx_queue.is_empty() {
             if self.rx_countdown == 0 {
                 self.rx_countdown = self.frame_cycles();
             }
@@ -502,6 +562,7 @@ impl Usart {
                 }
             }
         }
+        before != self.tx_level
     }
 }
 

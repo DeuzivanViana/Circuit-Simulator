@@ -27,6 +27,7 @@ use cs_library::{Binding, Library, ParamValue, ParamsExt, RatingKind};
 use crate::mechanics::Mechanics;
 use crate::model::{Id, PadRef, Project};
 use crate::netlist::{self, Net};
+use crate::radio;
 
 /// Where firmware images are looked up.
 #[derive(Debug, Clone, Default)]
@@ -134,6 +135,12 @@ pub struct Snapshot {
     pub probes: Vec<(PadRef, Vec<[f32; 2]>)>,
     pub newton_per_second: f64,
     pub mcu_mips: f64,
+    /// The bench has an RC receiver (the UI offers flight controls).
+    pub rc: bool,
+    /// Live poses of flying boards.
+    pub poses: crate::model::Poses,
+    /// Flight readouts per airframe board.
+    pub airframes: Vec<(Id, Vec<(String, String)>)>,
 }
 
 impl Snapshot {
@@ -187,6 +194,33 @@ struct OledRt {
     powered: bool,
     color: [u8; 3],
     dual: bool,
+}
+
+struct ImuRt {
+    part: Id,
+    handle: cs_avr::Mpu6050Handle,
+    vcc: NodeId,
+    gnd: NodeId,
+    /// Airframe it is bolted to (index in the mechanics) and its yaw on the board.
+    airframe: Option<usize>,
+    yaw_deg: f64,
+    powered: bool,
+    rng: u64,
+    /// Constant gyro bias of this sample (rad/s): firmware must calibrate it out.
+    bias: [f64; 3],
+}
+
+impl ImuRt {
+    fn noise(&mut self) -> f64 {
+        let mut acc = 0.0;
+        for _ in 0..4 {
+            self.rng ^= self.rng << 13;
+            self.rng ^= self.rng >> 7;
+            self.rng ^= self.rng << 17;
+            acc += (self.rng >> 11) as f64 / (1u64 << 53) as f64 - 0.5;
+        }
+        acc * 1.732
+    }
 }
 
 struct LedRt {
@@ -269,6 +303,10 @@ pub struct SimRuntime {
     leds: Vec<LedRt>,
     pressed: HashSet<Id>,
     mech: Option<Mechanics>,
+    imus: Vec<ImuRt>,
+    rf_tx: Vec<radio::RfTx>,
+    rf_rx: Vec<radio::RfRx>,
+    rc: Vec<radio::RcRx>,
     probes: Vec<Probe>,
     pub error: Option<String>,
     /// Non-fatal solver notes (recoveries) shown in the warnings panel.
@@ -314,6 +352,8 @@ impl SimRuntime {
         let mut leds = Vec::new();
         let mut mech: Option<Mechanics> = None;
         let mut mech_jobs: Vec<(Id, DeviceId, u8)> = Vec::new();
+        let (mut rf_tx, mut rf_rx, mut rc) = (Vec::new(), Vec::new(), Vec::new());
+        let mut imus: Vec<ImuRt> = Vec::new();
 
         for pm in &nl.parts {
             for b in &pm.bindings {
@@ -335,7 +375,13 @@ impl SimRuntime {
                             let bank_dev = sim.device::<DigitalIoBank>(*bank).expect("bank");
                             (0..pins.len()).map(|i| bank_dev.pin_node(i)).collect()
                         };
-                        let lazy = nodes.iter().map(|n| node_load.get(n).copied().unwrap_or(0) <= 1).collect();
+                        let lazy: Vec<bool> = nodes.iter().map(|n| node_load.get(n).copied().unwrap_or(0) <= 1).collect();
+                        // RXD (PD0) driven by another device: receive the UART from the pin.
+                        if *kind == McuKind::Atmega328p {
+                            if let Some(i) = pins.iter().position(|p| *p == 16) {
+                                mcu.set_uart_rx_electrical(!lazy[i]);
+                            }
+                        }
                         let all_pins: Vec<u8> = (0..32u8).filter(|p| mcu.pin_exists(*p)).collect();
                         let unbound: Vec<u8> = all_pins.into_iter().filter(|p| !pins.contains(p)).collect();
                         mcus.push(McuRt {
@@ -369,6 +415,14 @@ impl SimRuntime {
                     Binding::Motor { device } => mech_jobs.push((pm.part, *device, 0)),
                     Binding::Servo { device } => mech_jobs.push((pm.part, *device, 1)),
                     Binding::Esc { device } => mech_jobs.push((pm.part, *device, 2)),
+                    Binding::RfTx { data, vcc, gnd, mhz } => rf_tx.push(radio::RfTx { part: pm.part, data: *data, vcc: *vcc, gnd: *gnd, mhz: *mhz, keyed: false, packets_on: 0.0 }),
+                    Binding::RfRx { bank, vcc, gnd, mhz, noise } => rf_rx.push(radio::RfRx::new(pm.part, *bank, *vcc, *gnd, *mhz, *noise)),
+                    Binding::RcReceiver { bank, vcc, gnd } => rc.push(radio::RcRx::new(pm.part, *bank, *vcc, *gnd)),
+                    Binding::Imu { vcc, gnd, address, .. } => {
+                        let seed = 0x2545_F491_4F6C_DD1D ^ (u64::from(pm.part) << 17);
+                        let b = |k: u64| (((seed >> (k * 8)) & 0xFF) as f64 / 255.0 - 0.5) * 2.0 * 0.02;
+                        imus.push(ImuRt { part: pm.part, handle: Arc::new(Mutex::new(cs_avr::Mpu6050::new(*address))), vcc: *vcc, gnd: *gnd, airframe: None, yaw_deg: 0.0, powered: false, rng: seed | 1, bias: [b(1), b(2), b(3)] });
+                    }
                     _ => {}
                 }
             }
@@ -402,6 +456,32 @@ impl SimRuntime {
             }
         }
 
+        for pm in &nl.parts {
+            for b in &pm.bindings {
+                let Binding::Imu { sda, scl, .. } = b else { continue };
+                let Some(imu) = imus.iter().find(|o| o.part == pm.part) else { continue };
+                let mut attached = false;
+                for m in mcus.iter_mut() {
+                    let si = m.nodes.iter().position(|n| n == sda);
+                    let ci = m.nodes.iter().position(|n| n == scl);
+                    if let (Some(si), Some(ci)) = (si, ci) {
+                        let (sp, cp) = (m.pins[si], m.pins[ci]);
+                        if m.mcu.twi_pins() != Some((sp, cp)) {
+                            m.mcu.add_bitbang_bus(sp, cp);
+                        }
+                        m.mcu.attach_i2c_slave(Box::new(cs_avr::mpu6050::SharedMpu6050(imu.handle.clone())));
+                        m.lazy[si] = true;
+                        m.lazy[ci] = true;
+                        attached = true;
+                        break;
+                    }
+                }
+                if !attached {
+                    warnings.push(format!("{}: SDA/SCL not connected to a microcontroller", pm.refdes));
+                }
+            }
+        }
+
         if !mech_jobs.is_empty() {
             match Mechanics::new() {
                 Ok(mut m) => {
@@ -421,6 +501,77 @@ impl SimRuntime {
             }
         }
 
+        // Airframes: boards that fly as one rigid body with the parts on them.
+        for board in project.boards.iter().filter(|b| matches!(b.kind, crate::model::BoardKind::Airframe)) {
+            if mech.is_none() {
+                match Mechanics::new() {
+                    Ok(m) => mech = Some(m),
+                    Err(e) => {
+                        warnings.push(format!("Box3D unavailable ({e}); airframe stays put"));
+                        break;
+                    }
+                }
+            }
+            let Some(m) = mech.as_mut() else { break };
+            let mut masses = vec![crate::mechanics::MassPoint { mass: f64::from(board.size[0] * board.size[1] * board.thickness) * 1e-9 * 1850.0, pos_mm: [0.0, 0.0, board.thickness * 0.5], size_mm: [board.size[0], board.size[1], board.thickness] }];
+            let on_board: Vec<&crate::model::Part> = project.parts.iter().filter(|p| p.placement.board == Some(board.id)).collect();
+            for part in &on_board {
+                let Some(def) = lib.get(&part.def) else { continue };
+                let params = def.normalize(&part.params);
+                let mass = cs_library::mass_kg(&part.def, &params);
+                let fp = crate::model::footprint_of(lib, part);
+                let h = fp.as_ref().map_or(1.0, |f| f.height());
+                let (lo, hi) = fp.as_ref().map_or(([0.0; 3], [0.0; 3]), |f| {
+                    let mut lo = [f32::MAX; 3];
+                    let mut hi = [f32::MIN; 3];
+                    for p in &f.body {
+                        for k in 0..3 {
+                            lo[k] = lo[k].min(p.center[k] - p.size[k] * 0.5);
+                            hi[k] = hi[k].max(p.center[k] + p.size[k] * 0.5);
+                        }
+                    }
+                    if lo[0] > hi[0] {
+                        ([0.0; 3], [0.0; 3])
+                    } else {
+                        (lo, hi)
+                    }
+                });
+                let pl = &part.placement;
+                let base = [pl.pos[0], pl.pos[1], board.thickness + pl.pos[2]];
+                if part.def == "quad_frame" {
+                    // Mass spread along the arms (carbon arms dominate the inertia).
+                    let (sn, cs) = pl.rotation_deg.to_radians().sin_cos();
+                    let r = cs_library::parts::aero::WHEELBASE * 0.25;
+                    masses.push(crate::mechanics::MassPoint { mass: mass * 0.3, pos_mm: [base[0], base[1], base[2] - 6.0], size_mm: [70.0, 70.0, 6.0] });
+                    for (ax, ay) in [(r, 0.0), (-r, 0.0), (0.0, r), (0.0, -r)] {
+                        masses.push(crate::mechanics::MassPoint { mass: mass * 0.175, pos_mm: [base[0] + ax * cs - ay * sn, base[1] + ax * sn + ay * cs, base[2] - 3.8], size_mm: [0.0; 3] });
+                    }
+                    continue;
+                }
+                let _ = h;
+                let c = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5, (lo[2] + hi[2]) * 0.5];
+                let (sn, cs) = pl.rotation_deg.to_radians().sin_cos();
+                let pos = [base[0] + c[0] * cs - c[1] * sn, base[1] + c[0] * sn + c[1] * cs, base[2] + c[2]];
+                let size = if part.def == "battery" { [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]] } else { [0.0; 3] };
+                masses.push(crate::mechanics::MassPoint { mass, pos_mm: if part.def == "quad_motor" { [base[0], base[1], base[2] + 10.0] } else { pos }, size_mm: size });
+            }
+            match m.add_airframe(board.id, board.position, board.rotation_deg, &masses, board.position[2]) {
+                Ok(af) => {
+                    for part in &on_board {
+                        if part.def == "quad_motor" || part.def == "drone_motor" {
+                            let ccw = part.params.get("spin").map(|v| v.as_str() == "CCW").unwrap_or(false);
+                            m.attach_thruster(af, part.id, [part.placement.pos[0], part.placement.pos[1], board.thickness], ccw);
+                        }
+                        if let Some(imu) = imus.iter_mut().find(|i| i.part == part.id) {
+                            imu.airframe = Some(af);
+                            imu.yaw_deg = f64::from(part.placement.rotation_deg);
+                        }
+                    }
+                }
+                Err(e) => warnings.push(format!("Box3D airframe: {e}")),
+            }
+        }
+
         let settings = &project.settings;
         let layout = Arc::new(Layout { nets: nl.nets, pad_net: nl.pad_net, pad_node: nl.pad_node, warnings, unknowns: sim.unknown_count(), device_count });
         Self {
@@ -432,6 +583,10 @@ impl SimRuntime {
             leds,
             pressed: HashSet::new(),
             mech,
+            imus,
+            rf_tx,
+            rf_rx,
+            rc,
             probes: Vec::new(),
             error: None,
             notes: Vec::new(),
@@ -464,9 +619,23 @@ impl SimRuntime {
         let quantum = if self.mcus.is_empty() { self.max_step.max(20e-6) } else { self.quantum };
         while self.sim.time() < t_end - 1e-12 {
             let t = self.sim.time();
-            let target = (t + quantum).min(t_end);
+            let mut target = (t + quantum).min(t_end);
+            // MCUs stop exactly at the next PPM edge (it is an external input to them).
+            for r in &self.rc {
+                let e = r.next_edge();
+                if e > t + 1e-9 {
+                    target = target.min(e);
+                }
+            }
             self.feed_mcus();
             let mut t_next = target;
+            // PPM edges are generated exactly where they belong.
+            for r in &self.rc {
+                let e = r.next_edge();
+                if e > t + 1e-9 {
+                    t_next = t_next.min(e);
+                }
+            }
             for m in self.mcus.iter_mut() {
                 loop {
                     let mt = m.local_time();
@@ -502,11 +671,31 @@ impl SimRuntime {
             }
             let h = t_next - t;
             self.apply_drives(t_next);
+            let mut external = false;
+            if !self.rf_rx.is_empty() || !self.rf_tx.is_empty() {
+                external |= radio::update(&mut self.sim, &mut self.rf_tx, &mut self.rf_rx, t_next);
+            }
+            for r in self.rc.iter_mut() {
+                external |= r.update(&mut self.sim, t_next);
+            }
+            // An externally driven input just switched: solve a 2 µs step right away so the
+            // microcontrollers read the new level from this instant, not one quantum later.
+            if external {
+                if self.sim.advance_to(t_next + 2e-6, self.max_step).is_ok() {
+                    if let Some(mech) = self.mech.as_mut() {
+                        let _ = mech.advance(&mut self.sim, 2e-6);
+                    }
+                    self.accumulate(2e-6);
+                }
+            }
             if let Some(mech) = self.mech.as_mut() {
                 if let Err(e) = mech.advance(&mut self.sim, h) {
                     self.error = Some(format!("Box3D: {e}"));
                     return;
                 }
+            }
+            if !self.imus.is_empty() {
+                self.update_imus(h);
             }
             self.accumulate(h);
         }
@@ -657,6 +846,47 @@ impl SimRuntime {
                 _ => {}
             }
         }
+    }
+
+    /// Feed every IMU with the motion of the body it sits on (with sensor noise and a
+    /// per-chip gyro bias), and follow its supply.
+    fn update_imus(&mut self, h: f64) {
+        for k in 0..self.imus.len() {
+            let v = self.sim.voltage(self.imus[k].vcc) - self.sim.voltage(self.imus[k].gnd);
+            let on = v > 2.4;
+            let imu = &mut self.imus[k];
+            if on != imu.powered {
+                imu.powered = on;
+                imu.handle.lock().unwrap().set_powered(on);
+            }
+            if !on {
+                continue;
+            }
+            let (acc, gyr) = match imu.airframe.and_then(|i| self.mech.as_ref().and_then(|m| m.airframes.get(i))) {
+                Some(a) => (a.accel_body, a.gyro_body),
+                None => ([0.0, 0.0, 9.81], [0.0; 3]),
+            };
+            // Board frame -> sensor frame (module turned by yaw on the board).
+            let (s, c) = imu.yaw_deg.to_radians().sin_cos();
+            let rot = |v: [f64; 3]| [v[0] * c + v[1] * s, -v[0] * s + v[1] * c, v[2]];
+            let (mut a, mut g) = (rot(acc), rot(gyr));
+            for i in 0..3 {
+                a[i] += imu.noise() * 0.04;
+                g[i] += imu.noise() * 0.001 + imu.bias[i];
+            }
+            imu.handle.lock().unwrap().set_motion(a, g, h);
+        }
+    }
+
+    /// RC transmitter sticks for every RC receiver on the bench.
+    pub fn set_sticks(&mut self, s: radio::Sticks) {
+        for r in self.rc.iter_mut() {
+            r.set_sticks(s);
+        }
+    }
+
+    pub fn has_rc(&self) -> bool {
+        !self.rc.is_empty()
     }
 
     /// Momentary interaction (push buttons).
@@ -880,7 +1110,7 @@ impl SimRuntime {
                             st.readouts.push(("State".into(), if f.blown { "BLOWN".into() } else { "intact".into() }));
                         }
                     }
-                    Binding::Mcu { .. } | Binding::Oled { .. } | Binding::Led { .. } => {}
+                    Binding::Mcu { .. } | Binding::Oled { .. } | Binding::Led { .. } | Binding::RfTx { .. } | Binding::RfRx { .. } | Binding::RcReceiver { .. } | Binding::Imu { .. } => {}
                 }
             }
         }
@@ -933,6 +1163,46 @@ impl SimRuntime {
                     version: d.version,
                 },
             );
+        }
+
+        if let Some(m) = &self.mech {
+            for a in &m.airframes {
+                let p = [a.position[0] * 1e3, a.position[1] * 1e3, a.position[2] * 1e3];
+                snap.poses.insert(a.board, crate::model::Xform::from_quat(p, a.rotation));
+                let x = crate::model::Xform::from_quat(p, a.rotation);
+                let tilt = x.r[2][2].clamp(-1.0, 1.0).acos().to_degrees();
+                let readouts = vec![
+                    ("Altitude".to_string(), format!("{:.2} m", a.position[2])),
+                    ("Speed".to_string(), format!("{:.2} m/s", (a.velocity[0].powi(2) + a.velocity[1].powi(2) + a.velocity[2].powi(2)).sqrt())),
+                    ("Thrust / weight".to_string(), format!("{:.0} g / {:.0} g", a.thrust / 9.81 * 1e3, a.mass * 1e3)),
+                    ("Tilt".to_string(), format!("{tilt:.1}°")),
+                ];
+                snap.airframes.push((a.board, readouts));
+            }
+        }
+        for imu in &self.imus {
+            let st = snap.parts.entry(imu.part).or_default();
+            let d = imu.handle.lock().unwrap();
+            st.readouts.push(("State".into(), if !imu.powered { "unpowered".into() } else if d.sleeping() { "sleep".into() } else { "measuring".into() }));
+            st.readouts.push(("Register reads".into(), d.reads.to_string()));
+        }
+        for t in &self.rf_tx {
+            let st = snap.parts.entry(t.part).or_default();
+            st.readouts.push(("Carrier".into(), if t.keyed { "on".into() } else { "off".into() }));
+            st.readouts.push(("Frequency".into(), format!("{:.2} MHz", t.mhz)));
+        }
+        for r in &self.rf_rx {
+            let st = snap.parts.entry(r.part).or_default();
+            st.readouts.push(("Signal".into(), if r.carrier { "carrier".into() } else { "no carrier".into() }));
+            st.readouts.push(("Frequency".into(), format!("{:.2} MHz", r.mhz)));
+        }
+        for r in &self.rc {
+            let st = snap.parts.entry(r.part).or_default();
+            let ch = r.sticks.channels();
+            st.readouts.push(("Throttle / Roll".into(), format!("{:.0} / {:.0} µs", ch[2], ch[0])));
+            st.readouts.push(("Pitch / Yaw".into(), format!("{:.0} / {:.0} µs", ch[1], ch[3])));
+            st.readouts.push(("Arm / Mode".into(), format!("{} / {}", if r.sticks.arm { "ARMED" } else { "disarmed" }, if r.sticks.acro { "acro" } else { "angle" })));
+            snap.rc = true;
         }
 
         for n in self.notes.iter().rev().take(3) {

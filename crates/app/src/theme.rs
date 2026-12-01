@@ -17,3 +17,7 @@ pub const ACCENT_BG: Color = rgba(18, 52, 50, 255);
 
 /// Fog / horizon colour of the 3D environment.
 pub const SKY: [f32; 3] = [0.050, 0.055, 0.065];
+
+/// Flight mode (open field): haze colour (linear) and the matching sky (sRGB).
+pub const HAZE: [f32; 3] = [0.30, 0.40, 0.53];
+pub const SKY_OUTDOOR: Color = rgba(150, 171, 193, 255);

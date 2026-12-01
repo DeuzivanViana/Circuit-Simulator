@@ -131,6 +131,52 @@ pub fn build(project: &Project, lib: &Library) -> Netlist {
         }
     }
 
+    // 2b. Breadboards: holes on one clip are joined, and part pins that sit in a hole
+    // touch that clip. Spring contact ≈ 10 mΩ, clip metal a few mΩ.
+    let mut bb_parts: HashSet<Id> = HashSet::new();
+    for contacts in project.parts.iter().filter(|p| p.def == "breadboard") {
+        bb_parts.insert(contacts.id);
+        let Some(board) = contacts.placement.board.and_then(|b| project.board(b)) else { continue };
+        let Some(fp) = footprint_of(lib, contacts) else { continue };
+        let mut strip_first: HashMap<String, usize> = HashMap::new();
+        let mut lattice: HashMap<(i32, i32), (usize, [f32; 2])> = HashMap::new();
+        for pad in &fp.pads {
+            let i = index[&PadRef::new(contacts.id, pad.name.clone())];
+            let strip = cs_library::parts::breadboard::strip_of(&pad.name);
+            match strip_first.get(&strip) {
+                Some(&f) => {
+                    uf.union(f, i);
+                    links.push((f, i, 0.004));
+                }
+                None => {
+                    strip_first.insert(strip, i);
+                }
+            }
+            let pos = [pad.pos[0] + contacts.placement.pos[0], pad.pos[1] + contacts.placement.pos[1]];
+            lattice.insert(((pos[0] / 1.27).round() as i32, (pos[1] / 1.27).round() as i32), (i, pos));
+        }
+        for part in project.parts.iter().filter(|p| p.placement.board == Some(board.id) && p.def != "breadboard") {
+            let Some(pfp) = footprint_of(lib, part) else { continue };
+            let (s, c) = part.placement.rotation_deg.to_radians().sin_cos();
+            for pad in pfp.pads.iter().filter(|p| p.drill.is_some()) {
+                let x = part.placement.pos[0] + pad.pos[0] * c - pad.pos[1] * s;
+                let y = part.placement.pos[1] + pad.pos[0] * s + pad.pos[1] * c;
+                // Nearest hole within reach of the spring contact (pins bend a little).
+                let (kx, ky) = ((x / 1.27).round() as i32, (y / 1.27).round() as i32);
+                let best = (-1..=1)
+                    .flat_map(|dx| (-1..=1).map(move |dy| (kx + dx, ky + dy)))
+                    .filter_map(|k| lattice.get(&k).copied())
+                    .min_by(|a, b| (a.1[0] - x).hypot(a.1[1] - y).total_cmp(&(b.1[0] - x).hypot(b.1[1] - y)));
+                let Some((hole, hp)) = best else { continue };
+                if (hp[0] - x).hypot(hp[1] - y) < 0.8 {
+                    let i = index[&PadRef::new(part.id, pad.name.clone())];
+                    uf.union(hole, i);
+                    links.push((hole, i, 0.010));
+                }
+            }
+        }
+    }
+
     // 3. Group into nets and pick the ground reference.
     let mut root_to_net: HashMap<usize, usize> = HashMap::new();
     let mut nets: Vec<Net> = Vec::new();
@@ -208,7 +254,8 @@ pub fn build(project: &Project, lib: &Library) -> Netlist {
                 let r = PadRef::new(part.id, p.name.clone());
                 let i = index[&r];
                 pin_nets.insert(p.name.clone(), node_name(i, &pad_net, &nets));
-                if nets[pad_net[&r]].pads.len() == 1 {
+                // Empty breadboard holes do not make a pin any less floating.
+                if nets[pad_net[&r]].pads.iter().filter(|q| !bb_parts.contains(&q.part)).count() <= 1 {
                     floating.insert(p.name.clone());
                 }
             }
@@ -217,6 +264,43 @@ pub fn build(project: &Project, lib: &Library) -> Netlist {
         (def.build)(&params, &mut ctx);
         let bindings = std::mem::take(&mut ctx.bindings);
         parts.push(PartModel { part: part.id, refdes: part.refdes.clone(), def: part.def.clone(), params, bindings });
+    }
+
+    // 5b. Circuits that share no conductor with the ground reference (two USB-powered
+    // boards linked only by radio, a battery-powered island...) still need a reference
+    // for the solver: tie each such island's ground net to node 0 through 1 MΩ, like the
+    // stray leakage that references any real floating circuit. No current flows in it.
+    {
+        let n_nodes = circuit.node_count();
+        let mut isl = UnionFind::new(n_nodes);
+        for d in circuit.devices() {
+            let t = d.terminals();
+            for w in t.windows(2) {
+                isl.union(w[0], w[1]);
+            }
+        }
+        let root0 = isl.find(cs_engine::GROUND);
+        let mut best: HashMap<usize, (i32, NodeId)> = HashMap::new();
+        for (ni, net) in nets.iter().enumerate() {
+            let Some(first) = net.pads.first() else { continue };
+            let name = node_name(index[first], &pad_net, &nets);
+            let Some(node) = circuit.find_node(&name) else { continue };
+            let r = isl.find(node);
+            if r == root0 {
+                continue;
+            }
+            let score = ground_score(net) * 10 + i32::from(net.pads.len() > 2);
+            let e = best.entry(r).or_insert((i32::MIN, node));
+            if score > e.0 {
+                *e = (score, node);
+            }
+            let _ = ni;
+        }
+        let mut refs: Vec<_> = best.into_values().collect();
+        refs.sort_by_key(|(_, n)| *n);
+        for (k, (_, node)) in refs.into_iter().enumerate() {
+            circuit.add_device(Resistor::new(format!("island_ref{k}"), node, cs_engine::GROUND, 1e6));
+        }
     }
 
     // 6. Resolve pad nodes (only nets some model touched exist in the circuit).

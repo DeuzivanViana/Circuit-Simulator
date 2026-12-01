@@ -7,6 +7,7 @@ pub mod examples;
 pub mod mechanics;
 pub mod model;
 pub mod netlist;
+pub mod radio;
 pub mod runtime;
 pub mod worker;
 

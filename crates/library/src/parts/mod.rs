@@ -1,6 +1,11 @@
 //! Concrete component definitions.
 
+pub mod aero;
+pub mod breadboard;
 mod connectors;
+mod devboards;
+mod radio;
+mod sensors;
 mod electromech;
 mod ics;
 mod mcu;
@@ -23,6 +28,11 @@ pub fn all() -> Vec<ComponentDef> {
     v.extend(modules::defs());
     v.extend(switches::defs());
     v.extend(connectors::defs());
+    v.extend(breadboard::defs());
+    v.extend(devboards::defs());
+    v.extend(radio::defs());
+    v.extend(sensors::defs());
+    v.extend(aero::defs());
     v.extend(electromech::defs());
     v
 }

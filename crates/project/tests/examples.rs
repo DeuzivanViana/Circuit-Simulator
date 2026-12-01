@@ -189,3 +189,85 @@ fn worker_thread_runs_in_real_time() {
     println!("t = {:.3}, rtf = {:.2}", s.time, s.realtime_factor);
     assert!(s.time > 1.0, "sim time {}", s.time);
 }
+
+#[test]
+fn breadboard_strips_and_contacts() {
+    let lib = Library::standard();
+    let p = (examples::by_id("breadboard_555").unwrap().build)(&lib);
+    let nl = cs_project::netlist::build(&p, &lib);
+    assert!(nl.warnings.is_empty(), "{:?}", nl.warnings);
+    let u = p.parts.iter().find(|x| x.def == "timer555").unwrap().id;
+    let bb = p.parts.iter().find(|x| x.def == "breadboard").unwrap().id;
+    // Every 555 pin sits in a hole and joins that hole's strip.
+    for pin in ["1", "2", "3", "4", "5", "6", "7", "8"] {
+        let n = nl.pad_net[&PadRef::new(u, pin)];
+        assert!(nl.nets[n].pads.iter().any(|q| q.part == bb), "pin {pin} not in a hole");
+    }
+    // Holes of one clip share a net, the two halves of a column do not.
+    let net = |h: &str| nl.pad_net[&PadRef::new(bb, h)];
+    assert_eq!(net("a5"), net("e5"));
+    assert_ne!(net("e5"), net("f5"));
+    assert_eq!(net("T+1"), net("T+25"));
+}
+
+#[test]
+fn breadboard_555_flashes() {
+    let (p, mut rt) = load("breadboard_555");
+    let lib = Library::standard();
+    let d = p.parts.iter().find(|x| x.def == "led").unwrap().id;
+    let fp = footprint_of(&lib, p.part(d).unwrap()).unwrap();
+    let a = PadRef::new(d, fp.pads[0].name.clone());
+    let mut lo = f64::MAX;
+    let mut hi = f64::MIN;
+    for _ in 0..3000 {
+        rt.advance(1e-3);
+        assert!(rt.error.is_none());
+        let v = rt.pad_voltage(&a).unwrap_or(0.0);
+        lo = lo.min(v);
+        hi = hi.max(v);
+    }
+    assert!(hi > 1.7 && lo < 1.0, "LED anode {lo}..{hi}");
+}
+
+#[test]
+fn rf_link_carries_packets() {
+    let (p, mut rt) = load("rf_link");
+    run(&mut rt, 1.5);
+    let rx = p.parts.iter().filter(|x| x.def == "atmega328p").nth(1).unwrap().id;
+    let log = rt.serial_log(rx);
+    assert!(log.contains("pot="), "receiver log: {log:?}");
+}
+
+#[test]
+fn esp32_devkit_powers_up() {
+    let (p, mut rt) = load("esp32_breadboard");
+    run(&mut rt, 0.05);
+    let esp = p.parts.iter().find(|x| x.def == "esp32_devkit").unwrap().id;
+    let v = rt.pad_voltage(&PadRef::new(esp, "30")).unwrap();
+    assert!((v - 3.3).abs() < 0.1, "3V3 = {v}");
+}
+
+#[test]
+fn quad_takes_off_level() {
+    let (_p, mut rt) = load("quad_flight");
+    assert!(rt.has_rc());
+    let mut t = 0.0;
+    while t < 4.5 {
+        let mut st = radio::Sticks::default();
+        st.arm = t > 2.0;
+        st.throttle = if t > 2.5 { (0.45f64).min((t - 2.5) * 0.8) } else { 0.0 };
+        rt.set_sticks(st);
+        rt.advance(1e-3);
+        t += 1e-3;
+        assert!(rt.error.is_none(), "{:?}", rt.error);
+    }
+    let snap = rt.snapshot(0, true, 1.0);
+    let (_, r) = &snap.airframes[0];
+    let num = |k: &str| -> f64 {
+        let v = &r.iter().find(|x| x.0 == k).unwrap().1;
+        v.trim_end_matches(|c: char| !c.is_ascii_digit()).parse().unwrap()
+    };
+    let (alt, tilt) = (num("Altitude"), num("Tilt"));
+    assert!(alt > 0.5, "altitude {alt} m");
+    assert!(tilt < 15.0, "tilt {tilt}°");
+}

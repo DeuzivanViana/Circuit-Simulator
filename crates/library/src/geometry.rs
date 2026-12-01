@@ -56,6 +56,10 @@ pub enum Shape {
     Cylinder,
     /// Half sphere sitting on its flat face (LED lens tops, buttons).
     Dome,
+    /// Detailed mesh from `assets/models/<model>.glb` (made in Blender by
+    /// tools/blender/make_models.py), authored in footprint coordinates. `center` and
+    /// `size` are its bounding box, moved by the same offset as the model.
+    Model,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,17 +125,31 @@ pub struct Primitive {
     pub tag: Tag,
     /// Text printed on the top face (chip marking).
     pub label: Option<String>,
+    /// Model name for [`Shape::Model`].
+    #[serde(default)]
+    pub model: Option<String>,
 }
 
 impl Primitive {
     pub fn cuboid(center: [f32; 3], size: [f32; 3], material: Material) -> Self {
-        Self { shape: Shape::Box, center, size, axis: Axis::Z, material, tag: Tag::None, label: None }
+        Self { shape: Shape::Box, center, size, axis: Axis::Z, material, tag: Tag::None, label: None, model: None }
     }
     pub fn cylinder(center: [f32; 3], axis: Axis, diameter: f32, length: f32, material: Material) -> Self {
-        Self { shape: Shape::Cylinder, center, size: [diameter, diameter, length], axis, material, tag: Tag::None, label: None }
+        Self { shape: Shape::Cylinder, center, size: [diameter, diameter, length], axis, material, tag: Tag::None, label: None, model: None }
     }
     pub fn dome(base_center: [f32; 3], diameter: f32, height: f32, material: Material) -> Self {
-        Self { shape: Shape::Dome, center: base_center, size: [diameter, diameter, height], axis: Axis::Z, material, tag: Tag::None, label: None }
+        Self { shape: Shape::Dome, center: base_center, size: [diameter, diameter, height], axis: Axis::Z, material, tag: Tag::None, label: None, model: None }
+    }
+    /// A generated model placed with its origin at `offset` (footprint coordinates).
+    /// An unknown model name gives a 1 mm box at the offset.
+    pub fn model(name: &str, offset: [f32; 3], fallback: Material) -> Self {
+        let (c, size) = crate::models::bbox(name).unwrap_or(([0.0; 3], [1.0; 3]));
+        Self { shape: Shape::Model, center: [c[0] + offset[0], c[1] + offset[1], c[2] + offset[2]], size, axis: Axis::Z, material: fallback, tag: Tag::None, label: None, model: Some(name.to_string()) }
+    }
+    /// Offset of a model primitive (where its origin goes).
+    pub fn model_offset(&self) -> [f32; 3] {
+        let (c, _) = self.model.as_deref().and_then(crate::models::bbox).unwrap_or(([0.0; 3], [1.0; 3]));
+        [self.center[0] - c[0], self.center[1] - c[1], self.center[2] - c[2]]
     }
     pub fn tagged(mut self, tag: Tag) -> Self {
         self.tag = tag;

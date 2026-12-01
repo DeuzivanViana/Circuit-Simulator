@@ -180,6 +180,9 @@ pub fn draw(ui: &Ui, fonts: &UiFonts, st: &mut UiState, app: &mut App) {
         st.buffers_for = Some(app.sel);
     }
     toolbar(ui, fonts, app, menu_h);
+    if app.flying {
+        flight_hud(ui, fonts, app);
+    }
     // Windows sharing a dock node: the one submitted last gets the visible tab.
     if st.show_warnings {
         warnings(ui, st, app);
@@ -261,6 +264,13 @@ fn menu_bar(ui: &Ui, st: &mut UiState, app: &mut App) -> f32 {
             }
             if ui.menu_item("Custom board…") {
                 st.board_dialog = Some(([80.0, 60.0], "Board".into()));
+            }
+            ui.separator();
+            ui.text_disabled("Solderless breadboards");
+            for (label, size) in [("Breadboard 830 (full)", "830"), ("Breadboard 400 (half)", "400"), ("Breadboard 170 (mini)", "170")] {
+                if ui.menu_item(label) {
+                    app.add_breadboard(size);
+                }
             }
             ui.separator();
             ui.text_disabled("Components: pick them in the Library panel");
@@ -414,6 +424,22 @@ fn toolbar(ui: &Ui, fonts: &UiFonts, app: &mut App, menu_h: f32) {
             if ui.button("↻ Reset") {
                 app.reset_sim();
             }
+            if app.snap.rc {
+                ui.same_line();
+                let label = if app.flying { "▲ Land (G)" } else { "▲ Fly (G)" };
+                let _c = app.flying.then(|| ui.push_style_color(StyleColor::Text, ACCENT));
+                if ui.button(label) {
+                    if app.flying {
+                        app.stop_flying();
+                    } else {
+                        app.start_flying();
+                    }
+                }
+                drop(_c);
+                if ui.is_item_hovered() {
+                    ui.tooltip_text("Flight mode: the keyboard or a gamepad becomes the RC transmitter and the camera follows the airframe");
+                }
+            }
             ui.same_line();
             let snap = app.snap.clone();
             drop(_f);
@@ -437,6 +463,54 @@ fn toolbar(ui: &Ui, fonts: &UiFonts, app: &mut App, menu_h: f32) {
                 ui.set_next_item_width(110.0);
                 ui.slider_config("##tw", 0.2, 3.0).display_format("%.2f mm").build(&mut app.trace_width);
             }
+        });
+}
+
+/// Transmitter and airframe state while flying.
+fn flight_hud(ui: &Ui, fonts: &UiFonts, app: &mut App) {
+    let (cx, _) = central_rect(ui);
+    let (cy, ch) = central_rect_y(ui);
+    let flags = WindowFlags::NO_DECORATION | WindowFlags::ALWAYS_AUTO_RESIZE | WindowFlags::NO_SAVED_SETTINGS | WindowFlags::NO_FOCUS_ON_APPEARING | WindowFlags::NO_NAV | WindowFlags::NO_DOCKING | WindowFlags::NO_INPUTS;
+    let s = app.sticks;
+    let readouts = app.flight_readouts();
+    ui.window("##flight")
+        .flags(flags)
+        .position([cx + 14.0, cy + ch - 14.0], Condition::Always)
+        .position_pivot([0.0, 1.0])
+        .bg_alpha(0.85)
+        .build(|| {
+            {
+                let _f = ui.push_font(fonts.bold);
+                if s.arm {
+                    ui.text_colored([0.95, 0.35, 0.35, 1.0], "ARMED");
+                } else {
+                    ui.text_colored(DIM, "DISARMED");
+                }
+                ui.same_line();
+                ui.text_colored(ACCENT, if s.acro { "ACRO" } else { "ANGLE" });
+                ui.same_line();
+                ui.text_colored(DIM, if app.pad_active { "· gamepad" } else { "· keyboard" });
+            }
+            let _m = ui.push_font(fonts.mono);
+            let bar = |label: &str, v: f64, centred: bool| {
+                ui.text(format!("{label:<4}"));
+                ui.same_line();
+                let frac = if centred { ((v + 1.0) * 0.5) as f32 } else { v as f32 };
+                imgui::ProgressBar::new(frac.clamp(0.0, 1.0)).size([150.0, 12.0]).overlay_text(format!("{:+.0}%", v * 100.0)).build(ui);
+            };
+            bar("THR", s.throttle, false);
+            bar("ROLL", s.roll, true);
+            bar("PIT", s.pitch, true);
+            bar("YAW", s.yaw, true);
+            ui.separator();
+            for (k, v) in &readouts {
+                ui.text_colored(DIM, format!("{k:<15}"));
+                ui.same_line();
+                ui.text(v);
+            }
+            ui.separator();
+            ui.text_colored(FAINT, "Enter arm · W/S throttle · arrows pitch/roll");
+            ui.text_colored(FAINT, "A/D yaw · M acro · X cut · wheel zoom · G exit");
         });
 }
 

@@ -1,0 +1,477 @@
+{
+  "name": "555 flasher on a breadboard",
+  "description": "NE555 astable on a half breadboard, powered by a 9 V battery through the rails. Change R2 or C1 in the properties to change the rate.",
+  "boards": [
+    {
+      "id": 1,
+      "name": "Breadboard 400",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "rotation_deg": 0.0,
+      "size": [
+        82.6,
+        54.6
+      ],
+      "thickness": 8.5,
+      "mask": "White",
+      "corner_radius": 1.5,
+      "holes": [],
+      "copper_oz": 1.0,
+      "kind": {
+        "Breadboard": "400"
+      }
+    }
+  ],
+  "parts": [
+    {
+      "id": 2,
+      "def": "breadboard",
+      "refdes": "BB1",
+      "params": {
+        "size": {
+          "Choice": "400"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 3,
+      "def": "timer555",
+      "refdes": "U1",
+      "params": {
+        "package": {
+          "Choice": "DIP-8"
+        },
+        "part": {
+          "Choice": "NE555"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          -10.16,
+          0.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 4,
+      "def": "resistor",
+      "refdes": "R1",
+      "params": {
+        "package": {
+          "Choice": "Axial 1/4W"
+        },
+        "tolerance": {
+          "Choice": "5%"
+        },
+        "value": {
+          "Number": 1000.0
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          1.27,
+          11.43,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 5,
+      "def": "resistor",
+      "refdes": "R2",
+      "params": {
+        "package": {
+          "Choice": "Axial 1/4W"
+        },
+        "tolerance": {
+          "Choice": "5%"
+        },
+        "value": {
+          "Number": 47000.0
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          1.27,
+          -11.43,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 6,
+      "def": "capacitor_electrolytic",
+      "refdes": "C1",
+      "params": {
+        "value": {
+          "Number": 0.00001
+        },
+        "voltage": {
+          "Choice": "16V"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          -22.86,
+          -11.43,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 7,
+      "def": "resistor",
+      "refdes": "R3",
+      "params": {
+        "package": {
+          "Choice": "Axial 1/4W"
+        },
+        "tolerance": {
+          "Choice": "5%"
+        },
+        "value": {
+          "Number": 470.0
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          16.51,
+          -8.889999,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 8,
+      "def": "led",
+      "refdes": "LED1",
+      "params": {
+        "color": {
+          "Choice": "Yellow"
+        },
+        "package": {
+          "Choice": "5mm"
+        }
+      },
+      "placement": {
+        "board": 1,
+        "pos": [
+          22.86,
+          -13.969999,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 9,
+      "def": "battery",
+      "refdes": "BT1",
+      "params": {
+        "type": {
+          "Choice": "9V PP3"
+        }
+      },
+      "placement": {
+        "board": null,
+        "pos": [
+          -70.0,
+          0.0,
+          0.0
+        ],
+        "rotation_deg": 90.0
+      }
+    }
+  ],
+  "traces": [],
+  "wires": [
+    {
+      "a": {
+        "part": 9,
+        "pad": "+"
+      },
+      "b": {
+        "part": 2,
+        "pad": "T+1"
+      },
+      "color": [
+        200,
+        40,
+        40
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 9,
+        "pad": "-"
+      },
+      "b": {
+        "part": 2,
+        "pad": "B-1"
+      },
+      "color": [
+        30,
+        30,
+        30
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "T-2"
+      },
+      "b": {
+        "part": 2,
+        "pad": "B-2"
+      },
+      "color": [
+        30,
+        30,
+        30
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "T+24"
+      },
+      "b": {
+        "part": 2,
+        "pad": "B+24"
+      },
+      "color": [
+        200,
+        40,
+        40
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "a10"
+      },
+      "b": {
+        "part": 2,
+        "pad": "T+9"
+      },
+      "color": [
+        200,
+        40,
+        40
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "j13"
+      },
+      "b": {
+        "part": 2,
+        "pad": "B+11"
+      },
+      "color": [
+        200,
+        40,
+        40
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "j10"
+      },
+      "b": {
+        "part": 2,
+        "pad": "B-9"
+      },
+      "color": [
+        30,
+        30,
+        30
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "a14"
+      },
+      "b": {
+        "part": 2,
+        "pad": "T+12"
+      },
+      "color": [
+        200,
+        40,
+        40
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "c18"
+      },
+      "b": {
+        "part": 2,
+        "pad": "c11"
+      },
+      "color": [
+        230,
+        120,
+        30
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "d11"
+      },
+      "b": {
+        "part": 2,
+        "pad": "g14"
+      },
+      "color": [
+        230,
+        120,
+        30
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "g18"
+      },
+      "b": {
+        "part": 2,
+        "pad": "c12"
+      },
+      "color": [
+        40,
+        90,
+        210
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "d12"
+      },
+      "b": {
+        "part": 2,
+        "pad": "i11"
+      },
+      "color": [
+        40,
+        90,
+        210
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "g6"
+      },
+      "b": {
+        "part": 2,
+        "pad": "h11"
+      },
+      "color": [
+        40,
+        90,
+        210
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "h7"
+      },
+      "b": {
+        "part": 2,
+        "pad": "B-6"
+      },
+      "color": [
+        30,
+        30,
+        30
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "i12"
+      },
+      "b": {
+        "part": 2,
+        "pad": "g20"
+      },
+      "color": [
+        40,
+        160,
+        70
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 2,
+        "pad": "f25"
+      },
+      "b": {
+        "part": 2,
+        "pad": "B-21"
+      },
+      "color": [
+        30,
+        30,
+        30
+      ],
+      "awg": 22
+    }
+  ],
+  "settings": {
+    "conductor_resistance": false,
+    "tolerances": false,
+    "max_step": 0.00005,
+    "mcu_quantum": 0.00005,
+    "min_edge_step": 4e-6,
+    "speed": 1.0
+  },
+  "next_id": 10
+}

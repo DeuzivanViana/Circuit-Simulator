@@ -23,6 +23,10 @@ pub enum MeshKind {
     QuadRt,
     Desk,
     Board(Id),
+    /// Per-frame generated mesh (jumper wire tube), keyed in `Scene::dynamic`.
+    Dynamic(u64),
+    /// Mesh of a loaded part model (index into `Scene::model_meshes`).
+    Model(u32),
 }
 
 #[derive(Clone, Copy)]
@@ -138,17 +142,30 @@ pub struct Scene {
     desk_tex: ffi::Texture2D,
     glow_tex: ffi::Texture2D,
     label_font: ffi::Font,
-    labels: HashMap<String, ffi::RenderTexture2D>,
+    models_dir: std::path::PathBuf,
+    /// Part models by name: (mesh index, material) per glTF primitive; None if missing.
+    models: HashMap<String, Option<Vec<(u32, Pbr)>>>,
+    model_meshes: Vec<ffi::Mesh>,
+    /// Ghost placement colour, applied to model meshes too.
+    ghost_tint: Option<[f32; 4]>,
+    labels: HashMap<String, ffi::Texture2D>,
     oleds: HashMap<Id, (ffi::Texture2D, u64, usize, usize)>,
     fp_cache: HashMap<Id, (String, Rc<Footprint>)>,
+    /// Generated tube meshes and whether they were used this frame.
+    dynamic: HashMap<u64, (ffi::Mesh, bool)>,
     shadow_fbo: u32,
     shadow_tex: u32,
     shadow_size: i32,
     pub shadows: bool,
+    /// Flight mode: open field instead of a workbench (long view, light haze, ground).
+    pub outdoor: bool,
     items: Vec<Item>,
     transparent: Vec<Item>,
     glows: Vec<([f32; 3], f32, [u8; 3])>,
     lines: Vec<([f32; 3], [f32; 3], Color)>,
+    /// Motion of the flying board being drawn (live pose × inverse of its design pose),
+    /// applied to everything queued while it is set.
+    delta: Option<Mat4>,
 }
 
 fn sun_world() -> [f32; 3] {
@@ -251,8 +268,13 @@ impl Scene {
                 glow_tex,
                 label_font,
                 labels: HashMap::new(),
+                models_dir: assets.join("models"),
+                models: HashMap::new(),
+                model_meshes: Vec::new(),
+                ghost_tint: None,
                 oleds: HashMap::new(),
                 fp_cache: HashMap::new(),
+                dynamic: HashMap::new(),
                 shadow_fbo,
                 shadow_tex,
                 shadow_size,
@@ -261,6 +283,8 @@ impl Scene {
                 transparent: Vec::new(),
                 glows: Vec::new(),
                 lines: Vec::new(),
+                delta: None,
+                outdoor: false,
             }
         }
     }
@@ -278,27 +302,30 @@ impl Scene {
         Some(fp)
     }
 
+    /// Text texture (white glyphs in the alpha channel) for markings and silkscreen.
+    /// Rasterised on the CPU: no framebuffer object needed, so it works on every
+    /// driver. Flipped vertically to match the QuadRt mesh used for labels.
     fn label(&mut self, text: &str) -> ffi::Texture2D {
-        if let Some(rt) = self.labels.get(text) {
-            return rt.texture;
+        if let Some(t) = self.labels.get(text) {
+            return *t;
         }
         unsafe {
             let c = cstr(text);
             let size = 56.0;
-            let m = ffi::MeasureTextEx(self.label_font, c.as_ptr(), size, 1.0);
-            let w = (m.x + 12.0).ceil() as i32;
+            let glyphs = ffi::ImageTextEx(self.label_font, c.as_ptr(), size, 1.0, rgba(255, 255, 255, 255));
             let h = (size * 1.2) as i32;
-            let rt = ffi::LoadRenderTexture(w.max(4), h);
-            ffi::BeginTextureMode(rt);
-            ffi::ClearBackground(rgba(255, 255, 255, 0));
-            ffi::DrawTextEx(self.label_font, c.as_ptr(), v2(6.0, (h as f32 - size) * 0.5), size, 1.0, rgba(255, 255, 255, 255));
-            ffi::EndTextureMode();
-            let mut tex = rt.texture;
+            let w = glyphs.width.max(1) + 12;
+            let mut img = ffi::GenImageColor(w, h, rgba(255, 255, 255, 0));
+            let src = ffi::Rectangle { x: 0.0, y: 0.0, width: glyphs.width as f32, height: glyphs.height as f32 };
+            let dst = ffi::Rectangle { x: 6.0, y: ((h - glyphs.height) / 2) as f32, width: glyphs.width as f32, height: glyphs.height as f32 };
+            ffi::ImageDraw(&mut img, glyphs, src, dst, rgba(255, 255, 255, 255));
+            ffi::UnloadImage(glyphs);
+            ffi::ImageFlipVertical(&mut img);
+            let mut tex = ffi::LoadTextureFromImage(img);
+            ffi::UnloadImage(img);
             ffi::GenTextureMipmaps(&mut tex);
             ffi::SetTextureFilter(tex, ffi::TextureFilter::TEXTURE_FILTER_TRILINEAR as i32);
-            let mut rt = rt;
-            rt.texture = tex;
-            self.labels.insert(text.to_string(), rt);
+            self.labels.insert(text.to_string(), tex);
             tex
         }
     }
@@ -357,6 +384,10 @@ impl Scene {
     }
 
     fn push(&mut self, mesh: MeshKind, model: Mat4, pbr: Pbr) {
+        let model = match &self.delta {
+            Some(d) => d.mul(&model),
+            None => model,
+        };
         let transparent = pbr.albedo[3] < 0.999 || matches!(pbr.tex, TexRef::Mask(_));
         let item = Item { mesh, model, pbr, cast: !transparent };
         if transparent {
@@ -364,21 +395,6 @@ impl Scene {
         } else {
             self.items.push(item);
         }
-    }
-
-    /// Cylinder between two world points.
-    fn push_segment(&mut self, a: [f32; 3], b: [f32; 3], d: f32, pbr: Pbr) {
-        let dir = sub3(b, a);
-        let l = len3(dir);
-        if l < 1e-4 {
-            return;
-        }
-        let z = scale3(dir, 1.0 / l);
-        let helper = if z[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
-        let x = norm3(cross3(helper, z));
-        let y = cross3(z, x);
-        let m = Mat4::basis(scale3(x, d), scale3(y, d), scale3(z, l), scale3(add3(a, b), 0.5));
-        self.push(MeshKind::Cyl, m, pbr);
     }
 
     fn primitive(&mut self, frame: &Mat4, p: &cs_library::Primitive, pbr: Pbr) {
@@ -401,8 +417,26 @@ impl Scene {
                 }
             }
             Shape::Dome => self.push(MeshKind::Dome, t.mul(&Mat4::scale([p.size[0], p.size[1], p.size[2] * 2.0])), pbr),
+            Shape::Model => {
+                let f = frame.mul(&Mat4::translate(p.model_offset()));
+                match self.model_parts(p.model.as_deref().unwrap_or("")) {
+                    Some(parts) => {
+                        for (k, base) in parts {
+                            let mut b = base;
+                            b.emissive = add3(b.emissive, pbr.emissive);
+                            b.albedo[3] = pbr.albedo[3];
+                            if let Some(g) = self.ghost_tint {
+                                b.albedo = g;
+                            }
+                            self.push(MeshKind::Model(k), f, b);
+                        }
+                    }
+                    // Model file missing: its bounding box in the fallback material.
+                    None => self.push(MeshKind::Cube, t.mul(&Mat4::scale(p.size)), pbr),
+                }
+            }
         }
-        if let (Some(text), Shape::Box) = (&p.label, p.shape) {
+        if let (Some(text), Shape::Box | Shape::Model) = (&p.label, p.shape) {
             if !text.is_empty() {
                 let tex = self.label(text);
                 let aspect = tex.width as f32 / tex.height as f32;
@@ -454,7 +488,11 @@ impl Scene {
         let find_axis = |tag: Tag| fp.body.iter().find(|p| p.tag == tag && p.shape == Shape::Cylinder).map(|p| (p.center, p.axis));
         let knob = find_axis(Tag::Knob);
         let rotor = find_axis(Tag::Rotor);
-        let angle = state.map_or(0.0, |s| s.angle);
+        let mut angle = state.map_or(0.0, |s| s.angle);
+        // Positive angles turn counter-clockwise seen from above; CW propellers go the other way.
+        if part.params.s("spin") == "CW" {
+            angle = -angle;
+        }
         let actuated = state.is_some_and(|s| s.actuated);
         // Fast rotors read as a translucent disc, like a real spinning propeller.
         let rpm = state
@@ -464,13 +502,20 @@ impl Scene {
             .abs();
         let blur = rotor.is_some() && rpm > 900.0;
         for (i, p) in fp.body.iter().enumerate() {
-            if blur && p.tag == Tag::Rotor && p.shape == Shape::Box {
+            let is_prop = p.shape == Shape::Box || p.model.as_deref().is_some_and(|m| m.starts_with("prop"));
+            if blur && p.tag == Tag::Rotor && is_prop {
                 let f = frame.mul(&pivot(rotor, angle));
                 let base = material_pbr(&p.material);
                 let fade = (1.0 - (rpm - 900.0) / 3000.0).clamp(0.12, 1.0);
                 self.primitive(&f, p, tint(base.alpha(0.6 * fade)));
-                let d = p.size[0].max(p.size[1]);
-                let disc = cs_library::Primitive { shape: Shape::Cylinder, center: p.center, size: [d, d, 0.25], axis: Axis::Z, material: p.material.clone(), tag: Tag::None, label: None };
+                // Disc of the swept circle, centred on the shaft.
+                let o = if p.shape == Shape::Model { p.model_offset() } else { p.center };
+                let d = if p.shape == Shape::Model {
+                    2.0 * ((p.center[0] - o[0]).abs() + p.size[0] * 0.5).max((p.center[1] - o[1]).abs() + p.size[1] * 0.5)
+                } else {
+                    p.size[0].max(p.size[1])
+                };
+                let disc = cs_library::Primitive { shape: Shape::Cylinder, center: [o[0], o[1], p.center[2]], size: [d, d, 0.25], axis: Axis::Z, material: p.material.clone(), tag: Tag::None, label: None, model: None };
                 self.primitive(&frame, &disc, tint(base.alpha(0.16)));
                 continue;
             }
@@ -493,6 +538,7 @@ impl Scene {
                     pbr.emissive = [srgb_lin(lc[0]) * g * 5.0, srgb_lin(lc[1]) * g * 5.0, srgb_lin(lc[2]) * g * 5.0];
                     let top = f.point([p.center[0], p.center[1], p.center[2] + p.size[2] * 0.5]);
                     if ghost.is_none() {
+                        let top = self.dpoint(top);
                         self.glows.push((top, g, lc));
                     }
                 }
@@ -518,8 +564,16 @@ impl Scene {
         // Copper pads on boards.
         if part.placement.board.is_some() {
             let vmax = snap.voltages.iter().cloned().fold(1.0, f64::max);
+            let contacts = part.def == "breadboard";
             for pad in &fp.pads {
                 let pr = PadRef::new(part.id, pad.name.clone());
+                if contacts {
+                    // Holes are part of the body mesh; only highlighted ones are drawn.
+                    let lit = hl.hover_pad.as_ref() == Some(&pr) || hl.net_pads.contains(&pr) || hl.probes.contains(&pr) || (hl.show_voltage && snap.pad_voltage(&pr).is_some());
+                    if !lit {
+                        continue;
+                    }
+                }
                 let mut pbr = material_pbr(&Material::Tin);
                 if hl.show_voltage {
                     if let Some(v) = snap.pad_voltage(&pr) {
@@ -544,7 +598,7 @@ impl Scene {
                         } else {
                             self.push(MeshKind::Cube, m.mul(&Mat4::scale([pad.size[0], pad.size[1], 0.06])), pbr);
                         }
-                        if ghost.is_none() {
+                        if ghost.is_none() && !contacts {
                             self.push(MeshKind::Cyl, m.mul(&Mat4::scale([drill, drill, 0.07])), Pbr::solid([12, 12, 12], 0.0, 0.9));
                         }
                     }
@@ -556,7 +610,7 @@ impl Scene {
             }
             // Silkscreen reference designator.
             if ghost.is_none() {
-                if let Some(b) = part.placement.board.and_then(|b| project.board(b)) {
+                if let Some(b) = part.placement.board.and_then(|b| project.board(b)).filter(|b| !b.is_breadboard()) {
                     let tex = self.label(&part.refdes);
                     let aspect = tex.width as f32 / tex.height as f32;
                     let h = 1.1;
@@ -574,13 +628,18 @@ impl Scene {
             let z = 0.08;
             let c = [frame.point([-w, -d, z]), frame.point([w, -d, z]), frame.point([w, d, z]), frame.point([-w, d, z])];
             for k in 0..4 {
-                self.lines.push((c[k], c[(k + 1) % 4], theme::ACCENT));
+                let (a, b) = (self.dpoint(c[k]), self.dpoint(c[(k + 1) % 4]));
+                self.lines.push((a, b, theme::ACCENT));
             }
         }
     }
 
     fn draw_board(&mut self, b: &cs_project::Board, selected: bool) {
         let frame = Mat4::translate(b.position).mul(&Mat4::rot_z(b.rotation_deg.to_radians()));
+        if let cs_project::BoardKind::Breadboard(size) = &b.kind {
+            self.draw_breadboard(b, size, &frame, selected);
+            return;
+        }
         let mesh = self.board_mesh(b.id, b.size, b.corner_radius);
         let mask = b.mask.rgb();
         let t = b.thickness;
@@ -599,6 +658,75 @@ impl Scene {
         }
     }
 
+    /// White ABS body with its hole lattice, centre channel, rail stripes and markings.
+    fn draw_breadboard(&mut self, b: &cs_project::Board, size: &str, frame: &Mat4, selected: bool) {
+        use cs_library::parts::breadboard as bb;
+        let t = b.thickness;
+        let mesh = self.board_mesh(b.id, b.size, b.corner_radius);
+        let mut body = Pbr::solid([236, 234, 226], 0.0, 0.58);
+        if selected {
+            body.emissive = [0.03, 0.16, 0.15];
+        }
+        self.push(mesh, frame.mul(&Mat4::translate([0.0, 0.0, t * 0.5])).mul(&Mat4::scale([1.0, 1.0, t])), body);
+        let holes = bb::holes(size);
+        let tag = size.parse::<u64>().unwrap_or(0);
+        let (kb, ko) = (0xBB00_0000_0000_0000 | (tag << 1), 0xBB00_0000_0000_0000 | (tag << 1) | 1);
+        if !self.dynamic.contains_key(&kb) || !self.dynamic.contains_key(&ko) {
+            let pts: Vec<[f32; 2]> = holes.iter().map(|h| h.1).collect();
+            let (bev, open) = mesh::breadboard_holes(&pts, 1.75, 0.95);
+            for (k, m) in [(kb, bev), (ko, open)] {
+                if let Some((old, _)) = self.dynamic.insert(k, (m, true)) {
+                    unsafe { ffi::UnloadMesh(old) };
+                }
+            }
+        }
+        for k in [kb, ko] {
+            if let Some(e) = self.dynamic.get_mut(&k) {
+                e.1 = true;
+            }
+        }
+        self.push(MeshKind::Dynamic(kb), frame.mul(&Mat4::translate([0.0, 0.0, t + 0.01])), Pbr::solid([226, 224, 216], 0.0, 0.6));
+        self.push(MeshKind::Dynamic(ko), frame.mul(&Mat4::translate([0.0, 0.0, t + 0.012])), Pbr::solid([22, 22, 22], 0.0, 0.95));
+        let pos = |name: &str| holes.iter().find(|h| h.0 == name).map(|h| h.1);
+        let l = bb::layout(size);
+        let (Some(a1), Some(an), Some(j1)) = (pos("a1"), pos(&format!("a{}", l.columns)), pos("j1")) else { return };
+        let span = an[0] - a1[0];
+        // Centre channel separating the two halves of each column (DIP packages straddle it).
+        self.push(MeshKind::Cube, frame.mul(&Mat4::translate([0.0, 0.0, t + 0.006])).mul(&Mat4::scale([span + 3.0, 2.3, 0.01])), Pbr::solid([168, 166, 158], 0.0, 0.8));
+        // Power rail stripes: red beside "+", blue beside "-", on the outside of each pair.
+        for (name, y, plus) in bb::rails(&l) {
+            let xs: Vec<f32> = holes.iter().filter(|h| h.0.starts_with(name)).map(|h| h.1[0]).collect();
+            let (x0, x1) = (xs.iter().cloned().fold(f32::MAX, f32::min), xs.iter().cloned().fold(f32::MIN, f32::max));
+            let dy = if plus { 1.75 } else { -1.75 } * y.signum();
+            let c = if plus { [200, 40, 40] } else { [40, 80, 190] };
+            let m = frame.mul(&Mat4::translate([(x0 + x1) * 0.5, y + dy, t + 0.008])).mul(&Mat4::scale([x1 - x0 + 2.0, 0.45, 0.01]));
+            self.push(MeshKind::Cube, m, Pbr::solid(c, 0.0, 0.6));
+        }
+        // Column numbers and row letters, moulded-in grey.
+        let ink = Pbr::solid([120, 120, 116], 0.0, 0.7);
+        let mark = |sc: &mut Self, text: &str, x: f32, y: f32, h: f32| {
+            let tex = sc.label(text);
+            let aspect = tex.width as f32 / tex.height as f32;
+            let mut lp = ink;
+            lp.tex = TexRef::Mask(tex);
+            sc.push(MeshKind::QuadRt, frame.mul(&Mat4::translate([x, y, t + 0.012])).mul(&Mat4::scale([h * aspect, h, 1.0])), lp);
+        };
+        for c in 1..=l.columns {
+            if c == 1 || c % 5 == 0 {
+                let x = a1[0] + (c - 1) as f32 * bb::PITCH;
+                mark(self, &c.to_string(), x, a1[1] + 2.1, 1.1);
+                mark(self, &c.to_string(), x, j1[1] - 2.1, 1.1);
+            }
+        }
+        for (r, ch) in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"].iter().enumerate() {
+            if let Some(p) = pos(&format!("{ch}1")) {
+                let _ = r;
+                mark(self, ch, a1[0] - 2.6, p[1], 1.1);
+                mark(self, ch, an[0] + 2.6, p[1], 1.1);
+            }
+        }
+    }
+
     /// Build the draw list for the frame and render it.
     pub fn render(&mut self, cam: &FlyCam, project: &Project, lib: &Library, snap: &Snapshot, hl: &Highlights) {
         self.items.clear();
@@ -610,14 +738,32 @@ impl Scene {
         desk.tex = TexRef::Albedo(self.desk_tex);
         desk.uv = [30.0, 30.0];
         self.items.push(Item { mesh: MeshKind::Desk, model: Mat4::translate([0.0, 0.0, -2.5]).mul(&Mat4::scale([3000.0, 3000.0, 5.0])), pbr: desk, cast: false });
+        if self.outdoor {
+            // A field around the bench, slightly below the desk top.
+            let field = Pbr::solid([58, 66, 52], 0.0, 0.95);
+            self.items.push(Item { mesh: MeshKind::Cube, model: Mat4::translate([0.0, 0.0, -3.0]).mul(&Mat4::scale([400_000.0, 400_000.0, 5.0])), pbr: field, cast: false });
+        }
 
+        // Flying boards: the motion since the design pose, as one matrix per board.
+        let deltas: HashMap<Id, Mat4> = project
+            .boards
+            .iter()
+            .filter_map(|b| {
+                let pose = snap.poses.get(&b.id)?;
+                let d = pose.mul(&cs_project::Xform::rot_z(b.position, b.rotation_deg).inverse());
+                Some((b.id, Mat4::basis(d.r[0], d.r[1], d.r[2], d.t)))
+            })
+            .collect();
         for b in &project.boards {
+            self.delta = deltas.get(&b.id).copied();
             self.draw_board(b, hl.selected_board == Some(b.id));
         }
+        self.delta = None;
         // Copper traces (under the solder mask: lighter mask colour).
         for (ti, t) in project.traces.iter().enumerate() {
             let Some(b) = project.board(t.board) else { continue };
             let (Some(a), Some(c)) = (project.pad_world(lib, &t.a), project.pad_world(lib, &t.b)) else { continue };
+            self.delta = deltas.get(&b.id).copied();
             let mut pts = vec![b.to_local(a)];
             pts.extend(t.points.iter().map(|p| [p[0], p[1], 0.0]));
             pts.push(b.to_local(c));
@@ -643,13 +789,18 @@ impl Scene {
                 self.push(MeshKind::Cube, m, pbr);
             }
         }
+        self.delta = None;
         for part in &project.parts {
+            self.delta = part.placement.board.and_then(|b| deltas.get(&b)).copied();
             self.draw_part(project, lib, part, snap, hl, None);
         }
+        self.delta = None;
         if let Some((g, ok)) = &hl.ghost {
             let mut tmp = project.clone();
             tmp.parts.push(g.clone());
+            self.ghost_tint = Some(if *ok { [0.18, 0.84, 0.76, 0.45] } else { [0.93, 0.33, 0.36, 0.45] });
             self.draw_part(&tmp, lib, g, snap, hl, Some(*ok));
+            self.ghost_tint = None;
         }
         // Jumper wires.
         for (wi, w) in project.wires.iter().enumerate() {
@@ -658,24 +809,113 @@ impl Scene {
             if hl.selected_wire == Some(wi) {
                 pbr = pbr.glow([0.05, 0.35, 0.3]);
             }
-            self.wire(a, b, pbr, true);
+            let board_of = |p: &PadRef| project.part(p.part).and_then(|x| x.placement.board);
+            let (ba, bb) = (board_of(&w.a), board_of(&w.b));
+            let soldered = wire_is_soldered(project, w);
+            if ba == bb && ba.is_some_and(|b| deltas.contains_key(&b)) {
+                // Both ends ride on the same flying board: the cached mesh moves with it.
+                self.delta = ba.and_then(|b| deltas.get(&b)).copied();
+                self.wire(a, b, pbr, !soldered);
+                self.delta = None;
+            } else if ba.is_some_and(|b| deltas.contains_key(&b)) || bb.is_some_and(|b| deltas.contains_key(&b)) {
+                let (Some(a), Some(b)) = (project.pad_world_posed(lib, &w.a, &snap.poses), project.pad_world_posed(lib, &w.b, &snap.poses)) else { continue };
+                self.wire(a, b, pbr, !soldered);
+            } else {
+                self.wire(a, b, pbr, !soldered);
+            }
         }
         if let Some((a, b)) = hl.rubber {
             self.wire(a, b, Pbr::solid([46, 214, 194], 0.0, 0.3).glow([0.05, 0.4, 0.35]).alpha(0.8), false);
         }
         self.flush(cam);
+        self.gc_dynamic();
     }
 
     fn wire(&mut self, a: [f32; 3], b: [f32; 3], pbr: Pbr, housings: bool) {
-        let pts = wire_points(a, b);
-        for w in pts.windows(2) {
-            self.push_segment(w[0], w[1], 1.5, pbr);
-        }
-        if housings {
-            for e in [a, b] {
-                self.push_segment(add3(e, [0.0, 0.0, 1.0]), add3(e, [0.0, 0.0, 9.0]), 2.4, Pbr::solid([22, 22, 24], 0.0, 0.6));
+        let pts = wire_path(a, b, housings);
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            for p in [a, b] {
+                for c in p {
+                    ((c * 100.0).round() as i64).hash(&mut h);
+                }
+            }
+            housings.hash(&mut h);
+            h.finish()
+        };
+        match self.dynamic.get_mut(&key) {
+            Some(e) => e.1 = true,
+            None => {
+                let m = mesh::tube(&pts, WIRE_RADIUS, 12);
+                self.dynamic.insert(key, (m, true));
             }
         }
+        self.push(MeshKind::Dynamic(key), Mat4::IDENTITY, pbr);
+        if housings {
+            for e in [a, b] {
+                // Dupont housing (2.54 mm square, 14 mm long) with its crimp and pin.
+                let housing = Pbr::solid([20, 20, 22], 0.0, 0.55);
+                self.push(MeshKind::Cube, Mat4::translate(add3(e, [0.0, 0.0, DUPONT_LIFT * 0.5 + 0.8])).mul(&Mat4::scale([2.5, 2.5, DUPONT_LIFT])), housing);
+                self.push(MeshKind::Cube, Mat4::translate(add3(e, [0.0, 0.0, DUPONT_LIFT + 0.8 + 0.6])).mul(&Mat4::scale([1.8, 1.8, 1.2])), housing);
+                let metal = Pbr::solid([200, 196, 186], 1.0, 0.3);
+                self.push(MeshKind::Cube, Mat4::translate(add3(e, [0.0, 0.0, 0.4])).mul(&Mat4::scale([0.64, 0.64, 1.6])), metal);
+            }
+        }
+    }
+
+    fn dpoint(&self, p: [f32; 3]) -> [f32; 3] {
+        self.delta.as_ref().map_or(p, |d| d.point(p))
+    }
+
+    /// Free generated meshes that were not drawn this frame and reset the flags.
+    fn gc_dynamic(&mut self) {
+        self.dynamic.retain(|_, (m, used)| {
+            if !*used {
+                unsafe { ffi::UnloadMesh(*m) };
+            }
+            let keep = *used;
+            *used = false;
+            keep
+        });
+    }
+
+    /// Meshes and materials of a part model, loaded from `assets/models/<name>.glb` on
+    /// first use.
+    fn model_parts(&mut self, name: &str) -> Option<Vec<(u32, Pbr)>> {
+        if let Some(m) = self.models.get(name) {
+            return m.clone();
+        }
+        let path = self.models_dir.join(format!("{name}.glb"));
+        let loaded = if path.is_file() {
+            unsafe {
+                let c = cstr(&path.to_string_lossy());
+                let model = ffi::LoadModel(c.as_ptr());
+                if model.meshCount > 0 {
+                    let mut parts = Vec::new();
+                    for i in 0..model.meshCount as usize {
+                        let mesh = *model.meshes.add(i);
+                        let mi = *model.meshMaterial.add(i) as usize;
+                        let mat = *model.materials.add(mi.min(model.materialCount.max(1) as usize - 1));
+                        let maps = std::slice::from_raw_parts(mat.maps, 12);
+                        let c = maps[ffi::MaterialMapIndex::MATERIAL_MAP_ALBEDO as usize].color;
+                        // glTF colours are linear; Pbr takes display (sRGB) values.
+                        let s = |v: u8| ((f32::from(v) / 255.0).powf(1.0 / 2.2) * 255.0).round() as u8;
+                        let metal = maps[ffi::MaterialMapIndex::MATERIAL_MAP_METALNESS as usize].value;
+                        let rough = maps[ffi::MaterialMapIndex::MATERIAL_MAP_ROUGHNESS as usize].value;
+                        parts.push((self.model_meshes.len() as u32, Pbr::solid([s(c.r), s(c.g), s(c.b)], metal.clamp(0.0, 1.0), rough.clamp(0.04, 1.0))));
+                        self.model_meshes.push(mesh);
+                    }
+                    Some(parts)
+                } else {
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        self.models.insert(name.to_string(), loaded.clone());
+        loaded
     }
 
     fn mesh(&self, k: MeshKind) -> ffi::Mesh {
@@ -687,6 +927,8 @@ impl Scene {
             MeshKind::QuadRt => self.quad_rt,
             MeshKind::Desk => self.desk,
             MeshKind::Board(id) => self.boards.get(&id).map(|b| b.1).unwrap_or(self.cube),
+            MeshKind::Dynamic(k) => self.dynamic.get(&k).map(|d| d.0).unwrap_or(self.cube),
+            MeshKind::Model(i) => self.model_meshes.get(i as usize).copied().unwrap_or(self.cube),
         }
     }
 
@@ -759,9 +1001,10 @@ impl Scene {
 
             // ---- Main pass ----------------------------------------------------------
             let camera = cam.camera();
-            ffi::rlSetClipPlanes(0.8, 30000.0);
+            let far = if self.outdoor { 300_000.0 } else { 30_000.0 };
+            ffi::rlSetClipPlanes(0.8, far);
             ffi::BeginMode3D(camera);
-            cam.apply_viewport(0.8, 30000.0);
+            cam.apply_viewport(0.8, far);
             let l = &self.locs;
             self.set_v3(l.view, [camera.position.x, camera.position.y, camera.position.z]);
             let sd = to_rl(sun);
@@ -772,8 +1015,8 @@ impl Scene {
             self.set_v3(l.fill_col, [0.32, 0.42, 0.48]);
             self.set_v3(l.sky, [0.20, 0.22, 0.25]);
             self.set_v3(l.ground, [0.05, 0.05, 0.055]);
-            self.set_v3(l.fog_col, theme::SKY);
-            self.set_f(l.fog_den, 1.0 / 3500.0);
+            self.set_v3(l.fog_col, if self.outdoor { theme::HAZE } else { theme::SKY });
+            self.set_f(l.fog_den, if self.outdoor { 1.0 / 120_000.0 } else { 1.0 / 3500.0 });
             self.set_i(l.shadows_on, i32::from(self.shadows));
             self.set_f(l.shadow_texel, 1.0 / self.shadow_size as f32);
             ffi::SetShaderValueMatrix(self.shader, l.light_vp, light_vp);
@@ -849,19 +1092,46 @@ impl Scene {
     }
 }
 
-/// Sample points of a jumper wire drawn as a cubic Bézier that arches above the bench.
-pub fn wire_points(a: [f32; 3], b: [f32; 3]) -> Vec<[f32; 3]> {
-    let d = len3(sub3(a, b));
-    let lift = (d * 0.32).clamp(10.0, 70.0);
-    let (p0, p1, p2, p3) = (a, add3(a, [0.0, 0.0, lift]), add3(b, [0.0, 0.0, lift]), b);
-    let n = 22;
-    (0..=n)
-        .map(|i| {
-            let t = i as f32 / n as f32;
-            let u = 1.0 - t;
-            add3(add3(scale3(p0, u * u * u), scale3(p1, 3.0 * u * u * t)), add3(scale3(p2, 3.0 * u * t * t), scale3(p3, t * t * t)))
-        })
-        .collect()
+/// Jumper wire conductor radius (22 AWG with PVC insulation: ~1.6 mm diameter).
+pub const WIRE_RADIUS: f32 = 0.8;
+/// Height of a Dupont housing above the pad it is plugged onto.
+pub const DUPONT_LIFT: f32 = 14.0;
+
+/// Centre line of a jumper wire: straight out of each housing, then a smooth cubic
+/// Bézier arch whose height grows with the span.
+pub fn wire_path(a: [f32; 3], b: [f32; 3], housings: bool) -> Vec<[f32; 3]> {
+    let lift_end = if housings { DUPONT_LIFT + 2.0 } else { 0.0 };
+    let (a0, b0) = (add3(a, [0.0, 0.0, lift_end]), add3(b, [0.0, 0.0, lift_end]));
+    let d = len3(sub3(a0, b0));
+    // Soldered leads on a frame are dressed close to it; jumpers arch freely.
+    let lift = if housings { (d * 0.35).clamp(8.0, 70.0) } else { (d * 0.12).clamp(2.0, 18.0) };
+    let (p0, p1, p2, p3) = (a0, add3(a0, [0.0, 0.0, lift]), add3(b0, [0.0, 0.0, lift]), b0);
+    let n = ((d / 3.0) as usize).clamp(16, 64);
+    let mut pts = Vec::with_capacity(n + 3);
+    if housings {
+        pts.push(add3(a, [0.0, 0.0, DUPONT_LIFT]));
+    }
+    for i in 0..=n {
+        let t = i as f32 / n as f32;
+        let u = 1.0 - t;
+        pts.push(add3(add3(scale3(p0, u * u * u), scale3(p1, 3.0 * u * u * t)), add3(scale3(p2, 3.0 * u * t * t), scale3(p3, t * t * t))));
+    }
+    if housings {
+        pts.push(add3(b, [0.0, 0.0, DUPONT_LIFT]));
+    }
+    pts
+}
+
+/// Sampling used for picking (same path as the drawn wire).
+pub fn wire_points(a: [f32; 3], b: [f32; 3], housings: bool) -> Vec<[f32; 3]> {
+    wire_path(a, b, housings)
+}
+
+/// Wires that touch an airframe are soldered leads (no Dupont housings).
+pub fn wire_is_soldered(project: &Project, w: &cs_project::Wire) -> bool {
+    [&w.a, &w.b].iter().any(|p| {
+        project.part(p.part).and_then(|x| x.placement.board).and_then(|b| project.board(b)).is_some_and(|b| b.kind == cs_project::BoardKind::Airframe)
+    })
 }
 
 fn pivot(axis: Option<([f32; 3], Axis)>, angle: f32) -> Mat4 {

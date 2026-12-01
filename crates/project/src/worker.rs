@@ -25,6 +25,8 @@ pub enum Command {
     SetSpeed(f64),
     SetParam { part: Id, key: String, value: ParamValue },
     Press { part: Id, pressed: bool },
+    /// RC transmitter sticks (keyboard / gamepad).
+    Sticks(crate::radio::Sticks),
     Serial { part: Id, bytes: Vec<u8> },
     SetProbes(Vec<PadRef>),
     /// Stop the simulation and clear it.
@@ -151,6 +153,11 @@ fn worker_loop(rx: Receiver<Command>, latest: Arc<Mutex<Arc<Snapshot>>>, lib: Ar
                     }
                     if let Some(r) = rt.as_mut() {
                         r.set_live_param(part, &key, &value);
+                    }
+                }
+                Command::Sticks(s) => {
+                    if let Some(r) = rt.as_mut() {
+                        r.set_sticks(s);
                     }
                 }
                 Command::Press { part, pressed } => {

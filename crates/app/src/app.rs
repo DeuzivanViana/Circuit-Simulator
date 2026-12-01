@@ -10,7 +10,7 @@ use raylib::ffi;
 
 use crate::camera::FlyCam;
 use crate::gfx::*;
-use crate::scene::{wire_points, Highlights, Scene};
+use crate::scene::{wire_is_soldered, wire_points, Highlights, Scene};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tool {
@@ -115,6 +115,14 @@ pub struct App {
     pub time: f64,
     /// Frame the camera on the next update (after the UI laid out the 3D viewport).
     pending_frame: bool,
+    /// Flight mode: keyboard / gamepad drive the RC transmitter, the camera chases the
+    /// airframe.
+    pub flying: bool,
+    pub sticks: cs_project::radio::Sticks,
+    pub sent_sticks: Option<cs_project::radio::Sticks>,
+    /// The gamepad's sticks are in use (set when it moves, cleared by the keyboard).
+    pub pad_active: bool,
+    pub chase_dist: f32,
 }
 
 /// Part of the project that determines the electrical model. Live parameters are
@@ -295,6 +303,11 @@ impl App {
             snap_grid: true,
             time: 0.0,
             pending_frame: false,
+            flying: false,
+            sticks: cs_project::radio::Sticks::default(),
+            sent_sticks: None,
+            pad_active: false,
+            chase_dist: 420.0,
         }
     }
 
@@ -324,6 +337,7 @@ impl App {
         self.speed = self.project.settings.speed;
         self.loaded_sig.clear();
         self.pending_frame = true;
+        self.stop_flying();
         self.sync_sim();
     }
 
@@ -461,6 +475,7 @@ impl App {
     }
 
     pub fn reset_sim(&mut self) {
+        self.sent_sticks = None;
         self.worker.send(Command::Reset);
         if self.running {
             self.worker.send(Command::Run);
@@ -497,6 +512,20 @@ impl App {
         }
         self.sel = Selection::Board(id);
         self.info(format!("{name} added"));
+    }
+
+    pub fn add_breadboard(&mut self, size: &str) {
+        self.checkpoint();
+        let lib = self.lib.clone();
+        let id = self.project.add_breadboard(&lib, size);
+        let (o, d) = (self.cam.pos, self.cam.forward());
+        let mut at = ray_plane_z(o, d, 0.0).unwrap_or([0.0; 3]);
+        at = [snap(at[0], 1.0), snap(at[1], 1.0), 0.0];
+        if let Some(b) = self.project.board_mut(id) {
+            b.position = at;
+        }
+        self.sel = Selection::Board(id);
+        self.info(format!("Breadboard ({size} tie points) added"));
     }
 
     pub fn delete_selection(&mut self) {
@@ -624,7 +653,9 @@ impl App {
             let lo_ = [ro[0] * c - ro[1] * s, ro[0] * s + ro[1] * c, ro[2]];
             let ld = [d[0] * c - d[1] * s, d[0] * s + d[1] * c, d[2]];
             let (blo, bhi) = footprint_bounds(&fp);
-            if let Some(t) = ray_aabb(lo_, ld, blo, bhi) {
+            // Breadboard contacts are not a body: clicking the plastic selects the board.
+            let hit = if part.def == "breadboard" { None } else { ray_aabb(lo_, ld, blo, bhi) };
+            if let Some(t) = hit {
                 if t < best_part {
                     best_part = t;
                     h.part = Some(part.id);
@@ -633,7 +664,9 @@ impl App {
             for pad in &fp.pads {
                 let wp = self.project.part_point_world(part, [pad.pos[0], pad.pos[1], pad.z]);
                 let r = (pad.size[0].max(pad.size[1]) * 0.5 + 0.2).max(0.7);
-                if let Some(t) = ray_sphere(o, d, wp, r) {
+                // A pin standing in a breadboard hole wins over the hole.
+                let bias = if part.def == "breadboard" { 0.3 } else { 0.0 };
+                if let Some(t) = ray_sphere(o, d, wp, r).map(|t| t + bias) {
                     if t < best_pad {
                         best_pad = t;
                         h.pad = Some((PadRef::new(part.id, pad.name.clone()), wp));
@@ -660,7 +693,7 @@ impl App {
         let mut best_wire = f32::MAX;
         for (i, w) in self.project.wires.clone().iter().enumerate() {
             let (Some(a), Some(b)) = (self.pad_pos(&w.a), self.pad_pos(&w.b)) else { continue };
-            for seg in wire_points(a, b).windows(2) {
+            for seg in wire_points(a, b, !wire_is_soldered(&self.project, w)).windows(2) {
                 let (dist, t) = ray_segment(o, d, seg[0], seg[1]);
                 if dist < 1.2 + t * 0.004 && t < best_wire {
                     best_wire = t;
@@ -731,6 +764,28 @@ impl App {
         Some((Placement { board: None, pos: p, rotation_deg: 0.0 }, free_standing))
     }
 
+    /// On a breadboard, shift a placement so that the part's pins drop into holes (the
+    /// first through-hole pin is snapped to the hole lattice).
+    fn snap_to_holes(&self, def: &str, params: &cs_library::Params, pl: &mut Placement) {
+        let alt = unsafe { ffi::IsKeyDown(ffi::KeyboardKey::KEY_LEFT_ALT as i32) };
+        if !self.snap_grid || alt {
+            return;
+        }
+        let Some(board) = pl.board.and_then(|b| self.project.board(b)) else { return };
+        let cs_project::BoardKind::Breadboard(size) = &board.kind else { return };
+        let Some(d) = self.lib.get(def) else { return };
+        let fp = (d.footprint)(&d.normalize(params));
+        let Some(pad) = fp.pads.iter().find(|p| p.drill.is_some()) else { return };
+        let (s, c) = pl.rotation_deg.to_radians().sin_cos();
+        let off = [pad.pos[0] * c - pad.pos[1] * s, pad.pos[0] * s + pad.pos[1] * c];
+        let o = cs_library::parts::breadboard::grid_origin(size);
+        let pitch = cs_library::parts::breadboard::PITCH;
+        for k in 0..2 {
+            let pin = pl.pos[k] + off[k];
+            pl.pos[k] = ((pin - o[k]) / pitch).round() * pitch + o[k] - off[k];
+        }
+    }
+
     // ----------------------------------------------------------------- frame update
 
     /// Handle 3D-view input. `mouse_free` / `keys_free`: ImGui does not want them.
@@ -744,6 +799,11 @@ impl App {
             self.frame_all();
         }
 
+        if self.flying {
+            self.hover = Hover::default();
+            self.fly_update(dt, keys_free, wheel);
+            return;
+        }
         if mouse_free && !self.cam.is_looking() {
             self.hover = self.pick();
         } else if !self.cam.is_looking() {
@@ -854,6 +914,9 @@ impl App {
         if pressed(K::KEY_V) {
             self.show_voltage = !self.show_voltage;
         }
+        if pressed(K::KEY_G) && !ctrl {
+            self.start_flying();
+        }
         for (k, t) in [(K::KEY_ONE, Tool::Select), (K::KEY_TWO, Tool::Wire), (K::KEY_THREE, Tool::Trace), (K::KEY_FOUR, Tool::Probe)] {
             if pressed(k) {
                 self.tool = t;
@@ -873,6 +936,8 @@ impl App {
                         Some((mut pl, true)) => {
                             self.checkpoint();
                             pl.rotation_deg = self.ghost_rot;
+                            let params = self.lib.get(&def).map(|d| d.default_params()).unwrap_or_default();
+                            self.snap_to_holes(&def, &params, &mut pl);
                             let id = self.project.add_part(&self.lib, &def, pl.board, pl.pos, pl.rotation_deg);
                             self.sel = Selection::Part(id);
                             let shift = unsafe { ffi::IsKeyDown(ffi::KeyboardKey::KEY_LEFT_SHIFT as i32) };
@@ -935,6 +1000,11 @@ impl App {
                             let ba = self.project.part(a.part).and_then(|p| p.placement.board);
                             let bb = self.project.part(pad.part).and_then(|p| p.placement.board);
                             match (ba, bb) {
+                                (Some(x), Some(y)) if x == y && self.project.board(x).is_some_and(|b| b.is_breadboard()) => {
+                                    self.error("A breadboard has no copper. Use jumper wires (2), or push pins into the same strip.");
+                                    self.pending_pad = Some(a);
+                                    return;
+                                }
                                 (Some(x), Some(y)) if x == y => {
                                     self.checkpoint();
                                     self.project.add_trace(x, a, pad.clone(), self.trace_width);
@@ -995,7 +1065,12 @@ impl App {
                     self.drag = Drag::Part { id, offset, start, moved: true };
                 }
                 let free = self.project.part(id).and_then(|p| self.lib.get(&p.def)).map(|d| d.free_standing).unwrap_or(false);
-                if let Some((pl, ok)) = self.placement_under_mouse(free, offset, None) {
+                if let Some((mut pl, ok)) = self.placement_under_mouse(free, offset, None) {
+                    if let Some(p) = self.project.part(id) {
+                        pl.rotation_deg = p.placement.rotation_deg;
+                        let (def, params) = (p.def.clone(), p.params.clone());
+                        self.snap_to_holes(&def, &params, &mut pl);
+                    }
                     if ok {
                         if let Some(p) = self.project.part_mut(id) {
                             p.placement.board = pl.board;
@@ -1065,6 +1140,7 @@ impl App {
             if let Some((mut pl, ok)) = self.placement_under_mouse(free, [0.0; 2], None) {
                 pl.rotation_deg = self.ghost_rot;
                 let params = self.lib.get(def).map(|d| d.default_params()).unwrap_or_default();
+                self.snap_to_holes(def, &params, &mut pl);
                 hl.ghost = Some((Part { id: Id::MAX, def: def.clone(), refdes: String::new(), params, placement: pl }, ok));
             }
         }
@@ -1089,6 +1165,7 @@ impl App {
         let lib = self.lib.clone();
         // Scene borrows the project immutably while mutating its own caches.
         let project = std::mem::replace(&mut self.project, Project::new(""));
+        self.scene.outdoor = self.flying;
         self.scene.render(&self.cam, &project, &lib, &snap, &hl);
         self.project = project;
     }
@@ -1107,7 +1184,7 @@ impl App {
     pub fn categories(&self) -> Vec<(Category, Vec<(&'static str, &'static str, &'static str)>)> {
         Category::ALL
             .iter()
-            .map(|c| (*c, self.lib.by_category(*c).map(|d| (d.id, d.name, d.description)).collect::<Vec<_>>()))
+            .map(|c| (*c, self.lib.by_category(*c).filter(|d| d.id != "breadboard").map(|d| (d.id, d.name, d.description)).collect::<Vec<_>>()))
             .filter(|(_, v)| !v.is_empty())
             .collect()
     }

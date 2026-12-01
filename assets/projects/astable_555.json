@@ -19,7 +19,8 @@
       "mask": "Blue",
       "corner_radius": 1.0,
       "holes": [],
-      "copper_oz": 1.0
+      "copper_oz": 1.0,
+      "kind": "Pcb"
     }
   ],
   "parts": [

@@ -9,6 +9,7 @@
 //! [`Library::standard`]. Nothing else in the application needs to change.
 
 pub mod geometry;
+pub mod models;
 pub mod parts;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -167,6 +168,16 @@ pub enum Binding {
     Relay { device: DeviceId },
     Buzzer { device: DeviceId, nominal_current: f64 },
     Fuse { device: DeviceId },
+    /// ASK/OOK radio transmitter: the carrier is on while `data` is high (and powered).
+    RfTx { data: NodeId, vcc: NodeId, gnd: NodeId, mhz: f64 },
+    /// ASK/OOK superheterodyne receiver: drives pin 0 of `bank` with the demodulated
+    /// carrier of any transmitter on the same frequency.
+    RfRx { bank: DeviceId, vcc: NodeId, gnd: NodeId, mhz: f64, noise: bool },
+    /// 6-axis IMU (MPU-6050) on an I²C bus; readings come from the rigid body it is on.
+    Imu { vcc: NodeId, gnd: NodeId, sda: NodeId, scl: NodeId, address: u8 },
+    /// Radio-control receiver: PPM sum on pin 0 of `bank`, sticks from the keyboard or
+    /// a gamepad.
+    RcReceiver { bank: DeviceId, vcc: NodeId, gnd: NodeId },
     /// Absolute maximum ratings used for warnings (and component damage).
     Rating { device: DeviceId, what: RatingKind, limit: f64 },
 }
@@ -359,5 +370,34 @@ impl Library {
     }
     pub fn by_category(&self, cat: Category) -> impl Iterator<Item = &ComponentDef> {
         self.defs.iter().filter(move |d| d.category == cat)
+    }
+}
+
+/// Mass of a component (kg) for rigid-body mechanics (typical datasheet / scale values).
+pub fn mass_kg(def: &str, params: &Params) -> f64 {
+    match def {
+        "quad_frame" => 0.160,
+        "quad_motor" => 0.028 + 0.005 + 0.007,
+        "drone_motor" => 0.045,
+        "battery" => match params.get("type").map(|v| v.as_str()) {
+            Some("LiPo 3S 2200mAh") => 0.180,
+            Some("LiPo 1S 500mAh") => 0.013,
+            Some("18650 Li-ion") => 0.046,
+            Some("2xAA") => 0.046,
+            Some("CR2032") => 0.003,
+            _ => 0.045,
+        },
+        "rc_receiver" => 0.008,
+        "mpu6050" => 0.003,
+        "oled_ssd1306" => 0.005,
+        "esp32_devkit" => 0.010,
+        "servo" => 0.009,
+        "dc_motor" => 0.018,
+        "relay" => 0.010,
+        "regulator" => 0.002,
+        "pin_header" => 0.001,
+        "screw_terminal" => 0.003,
+        "breadboard" => 0.0,
+        _ => 0.0005,
     }
 }
