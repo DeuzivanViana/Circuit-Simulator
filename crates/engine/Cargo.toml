@@ -1,0 +1,9 @@
+[package]
+name = "cs_engine"
+description = "Modified Nodal Analysis (MNA) circuit simulation engine: DC operating point and transient analysis with Newton-Raphson for nonlinear devices."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true

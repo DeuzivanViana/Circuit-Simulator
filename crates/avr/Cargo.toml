@@ -1,0 +1,9 @@
+[package]
+name = "cs_avr"
+description = "Cycle-counting AVR microcontroller emulator (ATmega328P, ATtiny85) with peripherals and I2C devices such as the SSD1306 OLED controller."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
