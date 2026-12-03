@@ -10,16 +10,37 @@ pub fn defs() -> Vec<ComponentDef> {
             category: Category::Electromechanical,
             description: "Brushed DC motor: armature R and L, back-EMF and rotor dynamics (inertia, viscous and static friction). Remember the flyback diode!",
             prefix: "M",
-            params: || vec![ParamSpec::choice("model", "Model", &["130 (3-6V)", "N20 (6V)"], "130 (3-6V)")],
+            params: || {
+                vec![
+                    ParamSpec::choice("model", "Model", &["130 (3-6V)", "N20 (6V)"], "130 (3-6V)"),
+                    ParamSpec::choice("mount", "Mounting", &["Horizontal", "Vertical (shaft up)"], "Horizontal"),
+                    ParamSpec::choice("shaft", "On the shaft", &["Flag", "Bare (for a gear or wheel)"], "Flag"),
+                ]
+            },
             footprint: |p| {
                 let small = p.s("model").starts_with("N20");
                 let (dia, len) = if small { (12.0, 15.0) } else { (20.0, 25.0) };
-                let body = vec![
+                let flag = p.s("shaft") == "Flag";
+                if p.s("mount").starts_with("Vertical") {
+                    let mut body = vec![
+                        Primitive::cylinder([0.0, 0.0, len * 0.5], Axis::Z, dia, len, Material::STEEL),
+                        Primitive::cylinder([0.0, 0.0, len + 1.0], Axis::Z, dia * 0.5, 2.0, Material::WHITE_PLASTIC),
+                        Primitive::cylinder([0.0, 0.0, len + 6.0], Axis::Z, 2.0, 9.0, Material::STEEL).tagged(Tag::Rotor),
+                    ];
+                    if flag {
+                        body.push(Primitive::cuboid([0.0, 0.0, len + 9.5], [dia * 1.6, 3.0, 1.5], Material::Plastic([230, 160, 20])).tagged(Tag::Rotor));
+                    }
+                    let pads = vec![Pad::terminal("1", "+", -3.0, -dia * 0.5 - 1.5, 3.0, 1.5), Pad::terminal("2", "-", 3.0, -dia * 0.5 - 1.5, 3.0, 1.5)];
+                    return Footprint { pads, body, courtyard: [dia + 2.0, dia + 4.0], is_module: true };
+                }
+                let mut body = vec![
                     Primitive::cylinder([0.0, 0.0, dia * 0.5], Axis::Y, dia, len, Material::STEEL),
                     Primitive::cylinder([0.0, len * 0.5 + 1.0, dia * 0.5], Axis::Y, dia * 0.5, 2.0, Material::WHITE_PLASTIC),
                     Primitive::cylinder([0.0, len * 0.5 + 6.0, dia * 0.5], Axis::Y, 2.0, 9.0, Material::STEEL).tagged(Tag::Rotor),
-                    Primitive::cuboid([0.0, len * 0.5 + 9.5, dia * 0.5], [dia * 1.6, 1.5, 3.0], Material::Plastic([230, 160, 20])).tagged(Tag::Rotor),
                 ];
+                if flag {
+                    body.push(Primitive::cuboid([0.0, len * 0.5 + 9.5, dia * 0.5], [dia * 1.6, 1.5, 3.0], Material::Plastic([230, 160, 20])).tagged(Tag::Rotor));
+                }
                 let pads = vec![Pad::terminal("1", "+", -3.0, -len * 0.5 - 2.0, dia * 0.5, 1.5), Pad::terminal("2", "-", 3.0, -len * 0.5 - 2.0, dia * 0.5, 1.5)];
                 Footprint { pads, body, courtyard: [dia, len + 12.0], is_module: true }
             },

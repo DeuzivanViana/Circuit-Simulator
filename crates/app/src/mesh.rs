@@ -298,3 +298,74 @@ pub fn breadboard_holes(holes: &[[f32; 2]], outer: f32, inner: f32) -> (ffi::Mes
     }
     (bev.upload(), open.upload())
 }
+
+/// Involute spur gear of module 1 with `z` teeth (20° pressure angle), face width 1,
+/// centred on the origin along Z. Scale X/Y by the module and Z by the face width.
+pub fn gear(z: u32) -> ffi::Mesh {
+    use std::f32::consts::PI;
+    let z = z.max(6);
+    let zf = z as f32;
+    let r = zf / 2.0;
+    let (ra, rf) = (r + 1.0, (r - 1.25).max(0.5));
+    let alpha = 20f32.to_radians();
+    let rb = r * alpha.cos();
+    let inv = |a: f32| a.tan() - a;
+    let pitch = 2.0 * PI / zf;
+    // Half tooth angle at radius rho (involute flank), radial below the base circle.
+    let half = |rho: f32| -> f32 {
+        let rho = rho.max(rb);
+        let a = (rb / rho).clamp(-1.0, 1.0).acos();
+        pitch / 4.0 + inv(alpha) - inv(a)
+    };
+    let mut outline: Vec<[f32; 2]> = Vec::new();
+    let flank = 6;
+    let r0 = rf.max(rb.min(ra));
+    for k in 0..z {
+        let c = k as f32 * pitch;
+        let pt = |ang: f32, rho: f32| [rho * ang.cos(), rho * ang.sin()];
+        // Root land from the previous gap centre.
+        outline.push(pt(c - pitch / 2.0, rf));
+        outline.push(pt(c - half(r0), rf));
+        for i in 0..=flank {
+            let rho = r0 + (ra - r0) * i as f32 / flank as f32;
+            outline.push(pt(c - half(rho), rho));
+        }
+        outline.push(pt(c, ra));
+        for i in (0..=flank).rev() {
+            let rho = r0 + (ra - r0) * i as f32 / flank as f32;
+            outline.push(pt(c + half(rho), rho));
+        }
+        outline.push(pt(c + half(r0), rf));
+    }
+    let mut b = Builder::default();
+    for (zz, nz) in [(0.5f32, 1.0f32), (-0.5, -1.0)] {
+        let c = b.vert([0.0, 0.0, zz], [0.0, 0.0, nz], [0.5, 0.5]);
+        let first = b.pos.len() as u16 / 3;
+        for p in &outline {
+            b.vert([p[0], p[1], zz], [0.0, 0.0, nz], [p[0] / ra * 0.5 + 0.5, p[1] / ra * 0.5 + 0.5]);
+        }
+        let n = outline.len() as u16;
+        for i in 0..n {
+            let j = (i + 1) % n;
+            if nz > 0.0 {
+                b.tri(c, first + i, first + j);
+            } else {
+                b.tri(c, first + j, first + i);
+            }
+        }
+    }
+    let n = outline.len();
+    for i in 0..n {
+        let p = outline[i];
+        let q = outline[(i + 1) % n];
+        let d = [q[0] - p[0], q[1] - p[1]];
+        let l = (d[0] * d[0] + d[1] * d[1]).sqrt().max(1e-6);
+        let nn = [d[1] / l, -d[0] / l, 0.0];
+        let a = b.vert([p[0], p[1], -0.5], nn, [0.0, 1.0]);
+        let bb = b.vert([q[0], q[1], -0.5], nn, [1.0, 1.0]);
+        let c = b.vert([q[0], q[1], 0.5], nn, [1.0, 0.0]);
+        let dd = b.vert([p[0], p[1], 0.5], nn, [0.0, 0.0]);
+        b.quad(a, bb, c, dd);
+    }
+    b.upload()
+}

@@ -213,6 +213,10 @@ pub struct Part {
     pub refdes: String,
     pub params: Params,
     pub placement: Placement,
+    /// Glued to another part: it rides on that part's moving element (servo horn,
+    /// motor shaft, gear) or simply stays fixed to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attached_to: Option<Id>,
 }
 
 /// A pad of a placed part.
@@ -423,7 +427,7 @@ impl Project {
         let d = lib.get(def).unwrap_or_else(|| panic!("unknown component '{def}'"));
         let id = self.alloc_id();
         let refdes = self.next_refdes(d.prefix);
-        self.parts.push(Part { id, def: def.to_string(), refdes, params: d.default_params(), placement: Placement { board, pos, rotation_deg } });
+        self.parts.push(Part { id, def: def.to_string(), refdes, params: d.default_params(), placement: Placement { board, pos, rotation_deg }, attached_to: None });
         id
     }
 
@@ -461,6 +465,11 @@ impl Project {
     /// Remove a part and every trace / wire attached to it.
     pub fn remove_part(&mut self, id: Id) {
         self.parts.retain(|p| p.id != id);
+        for p in &mut self.parts {
+            if p.attached_to == Some(id) {
+                p.attached_to = None;
+            }
+        }
         self.traces.retain(|t| t.a.part != id && t.b.part != id);
         self.wires.retain(|w| w.a.part != id && w.b.part != id);
     }

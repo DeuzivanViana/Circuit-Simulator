@@ -363,6 +363,79 @@ impl App {
         self.sync_sim();
     }
 
+    /// True if `other` is (transitively) glued to `base`: gluing base to it would loop.
+    pub fn attached_below(&self, base: Id, other: Id) -> bool {
+        let mut cur = Some(other);
+        for _ in 0..64 {
+            let Some(c) = cur else { return false };
+            if c == base {
+                return true;
+            }
+            cur = self.project.part(c).and_then(|p| p.attached_to);
+        }
+        false
+    }
+
+    /// World bounding box of a part (design pose).
+    fn part_aabb(&mut self, id: Id) -> Option<([f32; 3], [f32; 3])> {
+        let part = self.project.part(id)?.clone();
+        let lib = self.lib.clone();
+        let fp = self.scene.footprint(&lib, &part)?;
+        let (lo, hi) = footprint_bounds(&fp);
+        let (o, rot) = self.project.part_frame(&part);
+        let (s, c) = rot.to_radians().sin_cos();
+        let mut wlo = [f32::MAX; 3];
+        let mut whi = [f32::MIN; 3];
+        for x in [lo[0], hi[0]] {
+            for y in [lo[1], hi[1]] {
+                for z in [lo[2], hi[2]] {
+                    let w = [o[0] + x * c - y * s, o[1] + x * s + y * c, o[2] + z];
+                    for k in 0..3 {
+                        wlo[k] = wlo[k].min(w[k]);
+                        whi[k] = whi[k].max(w[k]);
+                    }
+                }
+            }
+        }
+        Some((wlo, whi))
+    }
+
+    /// Glue a part to the part its bounding box overlaps most (0.5 mm tolerance).
+    pub fn glue_to_touching(&mut self, id: Id) {
+        let Some((alo, ahi)) = self.part_aabb(id) else { return };
+        let ids: Vec<Id> = self.project.parts.iter().filter(|p| p.id != id && p.def != "breadboard").map(|p| p.id).collect();
+        let mut best: Option<(Id, f32)> = None;
+        for o in ids {
+            if self.attached_below(id, o) {
+                continue;
+            }
+            let Some((blo, bhi)) = self.part_aabb(o) else { continue };
+            let mut vol = 1.0;
+            for k in 0..3 {
+                let ov = (ahi[k].min(bhi[k]) - alo[k].max(blo[k])) + 0.5;
+                if ov <= 0.0 {
+                    vol = 0.0;
+                    break;
+                }
+                vol *= ov;
+            }
+            if vol > 0.0 && best.map_or(true, |b| vol > b.1) {
+                best = Some((o, vol));
+            }
+        }
+        match best {
+            Some((o, _)) => {
+                self.checkpoint();
+                if let Some(p) = self.project.part_mut(id) {
+                    p.attached_to = Some(o);
+                }
+                let name = self.project.part(o).map(|p| p.refdes.clone()).unwrap_or_default();
+                self.info(format!("Glued to {name}"));
+            }
+            None => self.error("Nothing touches this part: move it against the horn, shaft or shape first"),
+        }
+    }
+
     /// Rip up and route the copper of a board again.
     pub fn autoroute(&mut self, board: Id) {
         self.checkpoint();
@@ -1482,7 +1555,7 @@ impl App {
                 pl.rotation_deg = self.ghost_rot;
                 let params = self.lib.get(def).map(|d| d.default_params()).unwrap_or_default();
                 self.snap_to_holes(def, &params, &mut pl);
-                hl.ghost = Some((Part { id: Id::MAX, def: def.clone(), refdes: String::new(), params, placement: pl }, ok));
+                hl.ghost = Some((Part { id: Id::MAX, def: def.clone(), refdes: String::new(), params, placement: pl, attached_to: None }, ok));
             }
         }
         if let Some(a) = self.pending_pad.clone() {
@@ -1501,7 +1574,21 @@ impl App {
     }
 
     pub fn render_3d(&mut self) {
-        let hl = self.highlights();
+        let mut hl = self.highlights();
+        // Glued parts and gear trains follow the motors.
+        let mut angles = std::collections::HashMap::new();
+        for p in &self.project.parts {
+            if cs_project::assembly::is_actuator(&p.def) {
+                if let Some(st) = self.snap.parts.get(&p.id) {
+                    let mut a = st.angle;
+                    if cs_library::ParamsExt::s(&p.params, "spin") == "CW" {
+                        a = -a;
+                    }
+                    angles.insert(p.id, a);
+                }
+            }
+        }
+        hl.motion = cs_project::assembly::solve(&self.project, &self.lib, &angles).xform;
         let snap = self.snap.clone();
         let lib = self.lib.clone();
         // Scene borrows the project immutably while mutating its own caches.

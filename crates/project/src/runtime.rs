@@ -521,11 +521,14 @@ impl SimRuntime {
         if !mech_jobs.is_empty() {
             match Mechanics::new() {
                 Ok(mut m) => {
+                    // Bodies glued to the shafts and gear trains load the motors.
+                    let extra = crate::assembly::reflected_inertia(project, lib);
                     for (part, dev, kind) in mech_jobs {
+                        let j = extra.get(&part).copied().unwrap_or(0.0);
                         let r = match kind {
-                            0 => m.add_dc_motor(&mut sim, part, dev),
-                            1 => m.add_servo(&mut sim, part, dev),
-                            _ => m.add_esc(&mut sim, part, dev),
+                            0 => m.add_dc_motor(&mut sim, part, dev, j),
+                            1 => m.add_servo(&mut sim, part, dev, j),
+                            _ => m.add_esc(&mut sim, part, dev, j),
                         };
                         if let Err(e) = r {
                             warnings.push(format!("Box3D: {e}"));

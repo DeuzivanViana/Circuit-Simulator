@@ -212,29 +212,29 @@ impl Mechanics {
     }
 
     /// Brushed DC motor: rotor inertia from the motor model.
-    pub fn add_dc_motor(&mut self, sim: &mut Simulator, part: Id, device: DeviceId) -> boxddd::Result<()> {
+    pub fn add_dc_motor(&mut self, sim: &mut Simulator, part: Id, device: DeviceId, load_inertia: f64) -> boxddd::Result<()> {
         let Some(m) = sim.device_mut::<DcMotor>(device) else { return Ok(()) };
         m.external_mechanics = true;
-        let inertia = m.model.inertia;
+        let inertia = m.model.inertia + load_inertia;
         self.add_rotor(part, device, Drive::Dc, inertia, None)
     }
 
     /// Hobby servo: output shaft + horn, gear-train motor limited to the stall torque,
     /// mechanical end stops at 0° and 180°.
-    pub fn add_servo(&mut self, sim: &mut Simulator, part: Id, device: DeviceId) -> boxddd::Result<()> {
+    pub fn add_servo(&mut self, sim: &mut Simulator, part: Id, device: DeviceId, load_inertia: f64) -> boxddd::Result<()> {
         let Some(s) = sim.device_mut::<Servo>(device) else { return Ok(()) };
         s.external_mechanics = true;
         let lim = std::f32::consts::FRAC_PI_2 * 0.985;
         // Reflected inertia of motor + gears at the output shaft.
-        self.add_rotor(part, device, Drive::Servo, 4e-6, Some((-lim, lim)))?;
+        self.add_rotor(part, device, Drive::Servo, 4e-6 + load_inertia, Some((-lim, lim)))?;
         Ok(())
     }
 
     /// Brushless motor + propeller behind an ESC.
-    pub fn add_esc(&mut self, sim: &mut Simulator, part: Id, device: DeviceId) -> boxddd::Result<()> {
+    pub fn add_esc(&mut self, sim: &mut Simulator, part: Id, device: DeviceId, load_inertia: f64) -> boxddd::Result<()> {
         let Some(e) = sim.device_mut::<EscMotor>(device) else { return Ok(()) };
         e.external_mechanics = true;
-        let inertia = e.motor.as_ref().map_or(1e-6, |m| m.inertia);
+        let inertia = e.motor.as_ref().map_or(1e-6, |m| m.inertia) + load_inertia;
         self.add_rotor(part, device, Drive::Esc, inertia, None)
     }
 

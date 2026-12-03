@@ -1,0 +1,312 @@
+{
+  "name": "Gear train (motor + spur gears)",
+  "description": "Module 1 spur gears: 12 teeth on the motor, 36 + 12 compound on the first axle, 48 on the output with a beam glued to it (1:12). Change a gear's teeth or move it: it only meshes at m·(z1+z2)/2.",
+  "boards": [],
+  "parts": [
+    {
+      "id": 1,
+      "def": "shape_box",
+      "refdes": "MB1",
+      "params": {
+        "depth": {
+          "Number": 90.0
+        },
+        "height": {
+          "Number": 6.0
+        },
+        "material": {
+          "Choice": "Plywood"
+        },
+        "width": {
+          "Number": 110.0
+        }
+      },
+      "placement": {
+        "board": null,
+        "pos": [
+          20.0,
+          55.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 2,
+      "def": "dc_motor",
+      "refdes": "M1",
+      "params": {
+        "model": {
+          "Choice": "130 (3-6V)"
+        },
+        "mount": {
+          "Choice": "Vertical (shaft up)"
+        },
+        "shaft": {
+          "Choice": "Bare (for a gear or wheel)"
+        }
+      },
+      "placement": {
+        "board": null,
+        "pos": [
+          0.0,
+          40.0,
+          6.0
+        ],
+        "rotation_deg": 0.0
+      },
+      "attached_to": 1
+    },
+    {
+      "id": 3,
+      "def": "gear",
+      "refdes": "G1",
+      "params": {
+        "material": {
+          "Choice": "Brass"
+        },
+        "module": {
+          "Choice": "1.0"
+        },
+        "teeth": {
+          "Number": 12.0
+        },
+        "thickness": {
+          "Number": 5.0
+        }
+      },
+      "placement": {
+        "board": null,
+        "pos": [
+          0.0,
+          40.0,
+          28.0
+        ],
+        "rotation_deg": 0.0
+      },
+      "attached_to": 2
+    },
+    {
+      "id": 4,
+      "def": "shape_cylinder",
+      "refdes": "MC1",
+      "params": {
+        "diameter": {
+          "Number": 3.0
+        },
+        "height": {
+          "Number": 32.0
+        },
+        "material": {
+          "Choice": "Steel"
+        }
+      },
+      "placement": {
+        "board": null,
+        "pos": [
+          24.0,
+          40.0,
+          6.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 5,
+      "def": "gear",
+      "refdes": "G2",
+      "params": {
+        "material": {
+          "Choice": "POM (white)"
+        },
+        "module": {
+          "Choice": "1.0"
+        },
+        "teeth": {
+          "Number": 36.0
+        },
+        "thickness": {
+          "Number": 5.0
+        }
+      },
+      "placement": {
+        "board": null,
+        "pos": [
+          24.0,
+          40.0,
+          28.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 6,
+      "def": "gear",
+      "refdes": "G3",
+      "params": {
+        "material": {
+          "Choice": "Nylon (black)"
+        },
+        "module": {
+          "Choice": "1.0"
+        },
+        "teeth": {
+          "Number": 12.0
+        },
+        "thickness": {
+          "Number": 5.0
+        }
+      },
+      "placement": {
+        "board": null,
+        "pos": [
+          24.0,
+          40.0,
+          33.0
+        ],
+        "rotation_deg": 0.0
+      },
+      "attached_to": 5
+    },
+    {
+      "id": 7,
+      "def": "shape_cylinder",
+      "refdes": "MC2",
+      "params": {
+        "diameter": {
+          "Number": 3.0
+        },
+        "height": {
+          "Number": 32.0
+        },
+        "material": {
+          "Choice": "Steel"
+        }
+      },
+      "placement": {
+        "board": null,
+        "pos": [
+          24.0,
+          70.0,
+          6.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 8,
+      "def": "gear",
+      "refdes": "G4",
+      "params": {
+        "material": {
+          "Choice": "POM (white)"
+        },
+        "module": {
+          "Choice": "1.0"
+        },
+        "teeth": {
+          "Number": 48.0
+        },
+        "thickness": {
+          "Number": 5.0
+        }
+      },
+      "placement": {
+        "board": null,
+        "pos": [
+          24.0,
+          70.0,
+          33.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 9,
+      "def": "shape_beam",
+      "refdes": "MB2",
+      "params": {
+        "holes": {
+          "Number": 7.0
+        },
+        "material": {
+          "Choice": "Aluminium"
+        }
+      },
+      "placement": {
+        "board": null,
+        "pos": [
+          48.0,
+          70.0,
+          38.0
+        ],
+        "rotation_deg": 0.0
+      },
+      "attached_to": 8
+    },
+    {
+      "id": 10,
+      "def": "battery",
+      "refdes": "BT1",
+      "params": {
+        "type": {
+          "Choice": "2xAA"
+        }
+      },
+      "placement": {
+        "board": null,
+        "pos": [
+          -80.0,
+          40.0,
+          0.0
+        ],
+        "rotation_deg": 90.0
+      }
+    }
+  ],
+  "traces": [],
+  "wires": [
+    {
+      "a": {
+        "part": 10,
+        "pad": "+"
+      },
+      "b": {
+        "part": 2,
+        "pad": "1"
+      },
+      "color": [
+        200,
+        40,
+        40
+      ],
+      "awg": 22
+    },
+    {
+      "a": {
+        "part": 10,
+        "pad": "-"
+      },
+      "b": {
+        "part": 2,
+        "pad": "2"
+      },
+      "color": [
+        30,
+        30,
+        30
+      ],
+      "awg": 22
+    }
+  ],
+  "settings": {
+    "conductor_resistance": false,
+    "tolerances": false,
+    "drc_shorts": true,
+    "max_step": 0.00005,
+    "mcu_quantum": 0.00005,
+    "min_edge_step": 4e-6,
+    "speed": 1.0
+  },
+  "next_id": 11
+}

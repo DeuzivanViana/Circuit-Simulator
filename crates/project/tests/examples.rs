@@ -343,3 +343,33 @@ fn crossing_traces_short_the_nets() {
     assert!(nl.nets.len() < before, "the short merges nets");
     assert!(nl.warnings.iter().any(|w| w.starts_with("DRC:")));
 }
+
+#[test]
+fn gear_train_turns_at_one_twelfth() {
+    let lib = Library::standard();
+    let (p, mut rt) = load("gear_train");
+    let motor = p.parts.iter().find(|x| x.def == "dc_motor").unwrap().id;
+    let gears: Vec<_> = p.parts.iter().filter(|x| x.def == "gear").collect();
+    let out = gears.iter().find(|g| (g.params.get("teeth").unwrap().as_f64() - 48.0).abs() < 0.5).unwrap().id;
+    // Four gears, three meshes (12:36, 12:48; the 36 and the 12 on top are glued).
+    let m0 = cs_project::assembly::solve(&p, &lib, &std::collections::HashMap::from([(motor, 0.0f32)]));
+    assert_eq!(m0.meshes.len(), 2, "{:?}", m0.meshes);
+    // The gears and the arm load the motor.
+    let j = cs_project::assembly::reflected_inertia(&p, &lib)[&motor];
+    assert!(j > 1e-9, "reflected inertia {j}");
+    run(&mut rt, 0.8);
+    let snap = rt.snapshot(0, true, 1.0);
+    let a = snap.parts[&motor].angle;
+    assert!(a.abs() > 20.0, "motor angle {a}");
+    // Output gear rotation from the solved motion: angle of its local X axis.
+    let m = cs_project::assembly::solve(&p, &lib, &std::collections::HashMap::from([(motor, a)]));
+    let x = m.xform.get(&out).copied().unwrap_or(cs_project::Xform::IDENTITY).rotate([1.0, 0.0, 0.0]);
+    let got = x[1].atan2(x[0]);
+    let want = (a / 12.0 + std::f32::consts::PI).rem_euclid(2.0 * std::f32::consts::PI) - std::f32::consts::PI;
+    // Same direction as the motor (two meshes), 1/12 of its angle (plus a fixed phase).
+    let m_small = cs_project::assembly::solve(&p, &lib, &std::collections::HashMap::from([(motor, 0.0f32)]));
+    let x0 = m_small.xform.get(&out).copied().unwrap_or(cs_project::Xform::IDENTITY).rotate([1.0, 0.0, 0.0]);
+    let phase = x0[1].atan2(x0[0]);
+    let d = ((got - phase) - want + 3.0 * std::f32::consts::PI).rem_euclid(2.0 * std::f32::consts::PI) - std::f32::consts::PI;
+    assert!(d.abs() < 0.05, "output {got} phase {phase} want {want}");
+}

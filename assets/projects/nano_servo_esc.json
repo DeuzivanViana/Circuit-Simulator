@@ -744,6 +744,29 @@
     },
     {
       "id": 32,
+      "def": "shape_beam",
+      "refdes": "MB1",
+      "params": {
+        "holes": {
+          "Number": 6.0
+        },
+        "material": {
+          "Choice": "Aluminium"
+        }
+      },
+      "placement": {
+        "board": null,
+        "pos": [
+          -14.700001,
+          100.0,
+          28.400002
+        ],
+        "rotation_deg": 0.0
+      },
+      "attached_to": 31
+    },
+    {
+      "id": 33,
       "def": "drone_motor",
       "refdes": "M2",
       "params": {
@@ -3730,7 +3753,7 @@
         "pad": "+"
       },
       "b": {
-        "part": 32,
+        "part": 33,
         "pad": "1"
       },
       "color": [
@@ -3746,7 +3769,7 @@
         "pad": "-"
       },
       "b": {
-        "part": 32,
+        "part": 33,
         "pad": "2"
       },
       "color": [
@@ -3762,7 +3785,7 @@
         "pad": "1"
       },
       "b": {
-        "part": 32,
+        "part": 33,
         "pad": "4"
       },
       "color": [
@@ -3778,7 +3801,7 @@
         "pad": "3"
       },
       "b": {
-        "part": 32,
+        "part": 33,
         "pad": "3"
       },
       "color": [
@@ -3878,5 +3901,5 @@
     "min_edge_step": 4e-6,
     "speed": 1.0
   },
-  "next_id": 33
+  "next_id": 34
 }

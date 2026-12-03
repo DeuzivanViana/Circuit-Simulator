@@ -56,6 +56,12 @@
       "params": {
         "model": {
           "Choice": "130 (3-6V)"
+        },
+        "mount": {
+          "Choice": "Horizontal"
+        },
+        "shaft": {
+          "Choice": "Flag"
         }
       },
       "placement": {

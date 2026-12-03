@@ -27,6 +27,8 @@ pub enum MeshKind {
     Dynamic(u64),
     /// Mesh of a loaded part model (index into `Scene::model_meshes`).
     Model(u32),
+    /// Spur gear with this many teeth (module 1, unit face width).
+    Gear(u32),
 }
 
 #[derive(Clone, Copy)]
@@ -103,6 +105,8 @@ pub struct Highlights {
     pub ghost: Option<(Part, bool)>,
     pub rubber: Option<([f32; 3], [f32; 3])>,
     pub probes: Vec<PadRef>,
+    /// Motion of glued parts and gears (design pose to now).
+    pub motion: HashMap<Id, cs_project::Xform>,
     /// Move gizmo: centre, arrow length (mm), highlighted axis.
     pub gizmo: Option<([f32; 3], f32, Option<usize>)>,
 }
@@ -141,6 +145,7 @@ pub struct Scene {
     quad_rt: ffi::Mesh,
     desk: ffi::Mesh,
     boards: HashMap<Id, ([f32; 3], ffi::Mesh)>,
+    gears: HashMap<u32, ffi::Mesh>,
     desk_tex: ffi::Texture2D,
     glow_tex: ffi::Texture2D,
     label_font: ffi::Font,
@@ -268,6 +273,7 @@ impl Scene {
                 quad_rt: mesh::quad(true),
                 desk,
                 boards: HashMap::new(),
+                gears: HashMap::new(),
                 desk_tex,
                 glow_tex,
                 label_font,
@@ -422,6 +428,13 @@ impl Scene {
                 }
             }
             Shape::Dome => self.push(MeshKind::Dome, t.mul(&Mat4::scale([p.size[0], p.size[1], p.size[2] * 2.0])), pbr),
+            Shape::Gear => {
+                let z: u32 = p.model.as_deref().and_then(|m| m.parse().ok()).unwrap_or(20);
+                self.gears.entry(z).or_insert_with(|| mesh::gear(z));
+                // Tip diameter = m (z + 2).
+                let m = p.size[0] / (z as f32 + 2.0);
+                self.push(MeshKind::Gear(z), t.mul(&axis_rot).mul(&Mat4::scale([m, m, p.size[2]])), pbr);
+            }
             Shape::Model => {
                 let f = frame.mul(&Mat4::translate(p.model_offset()));
                 match self.model_parts(p.model.as_deref().unwrap_or("")) {
@@ -847,6 +860,13 @@ impl Scene {
         self.delta = None;
         for part in &project.parts {
             self.delta = part.placement.board.and_then(|b| deltas.get(&b)).copied();
+            if let Some(m) = hl.motion.get(&part.id) {
+                let mm = Mat4::basis(m.r[0], m.r[1], m.r[2], m.t);
+                self.delta = Some(match self.delta {
+                    Some(d) => d.mul(&mm),
+                    None => mm,
+                });
+            }
             self.draw_part(project, lib, part, snap, hl, None);
         }
         self.delta = None;
@@ -997,6 +1017,7 @@ impl Scene {
             MeshKind::QuadRt => self.quad_rt,
             MeshKind::Desk => self.desk,
             MeshKind::Board(id) => self.boards.get(&id).map(|b| b.1).unwrap_or(self.cube),
+            MeshKind::Gear(z) => self.gears.get(&z).copied().unwrap_or(self.cyl),
             MeshKind::Dynamic(k) => self.dynamic.get(&k).map(|d| d.0).unwrap_or(self.cube),
             MeshKind::Model(i) => self.model_meshes.get(i as usize).copied().unwrap_or(self.cube),
         }

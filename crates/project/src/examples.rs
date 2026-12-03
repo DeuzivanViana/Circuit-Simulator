@@ -26,6 +26,7 @@ pub fn all() -> Vec<Example> {
         Example { id: "breadboard_555", title: "555 flasher on a breadboard", description: "NE555 astable built on a half breadboard: the DIP straddles the centre channel, power from the rails. Same circuit as the soldered version.", build: breadboard_555 },
         Example { id: "esp32_breadboard", title: "ESP32 DevKit on two breadboards", description: "ESP32 DevKit V1 straddling two breadboards (inner rails removed), powered from its USB port (click it). Only the power path is simulated: Xtensa firmware does not run yet.", build: esp32_breadboard },
         Example { id: "quad_flight", title: "Flyable quadcopter", description: "250 mm X quad: ATmega328P flight controller (real firmware: PPM decoding, MPU-6050 over I²C, complementary filter, cascaded PID, 488 Hz ESC PWM), four 2204 motors on 5\" props, 3S LiPo. The airframe is a free Box3D rigid body pushed by the propellers. Press Fly, arm with Enter, climb with W.", build: quad_flight },
+        Example { id: "gear_train", title: "Gear train (motor + spur gears)", description: "130 motor standing on a plywood base drives a two-stage spur gear train (12:36, then 12:48, 1:12 overall) with a beam glued to the output gear. The gears mesh by geometry and their inertia, reflected through the ratios, loads the motor: watch the spin-up current.", build: gear_train },
         Example { id: "nano_blink", title: "Arduino Nano blink", description: "The classic: D13 LED toggling every 500 ms, powered from USB, log on the serial monitor.", build: nano_blink },
     ]
 }
@@ -441,6 +442,18 @@ fn nano_servo_esc(lib: &Library) -> Project {
     b.desk();
     let bat = b.part("battery", 95.0, 26.0, 90.0, &[("type", choice("LiPo 3S 2200mAh"))]);
     let servo = b.part("servo", -40.0, 100.0, 0.0, &[]);
+    // A beam glued to the horn: the servo really has to swing it (mass and inertia).
+    {
+        let sp = b.p.part(servo).unwrap().clone();
+        let fp = footprint_of(b.lib, &sp).unwrap();
+        let horn = fp.body.iter().find(|q| q.tag == cs_library::Tag::Horn).unwrap();
+        let (c, _) = crate::assembly::pivot_of(&b.p, b.lib, &sp).unwrap();
+        let top = horn.center[2] + horn.size[2] * 0.5;
+        let arm = b.part("shape_beam", c[0] + 20.0, c[1], 0.0, &[("holes", num(6.0)), ("material", choice("Aluminium"))]);
+        let pa = b.p.part_mut(arm).unwrap();
+        pa.placement.pos[2] = top;
+        pa.attached_to = Some(servo);
+    }
     let motor = b.part("drone_motor", 55.0, 115.0, 0.0, &[]);
     b.wire((bat, "+"), (jb, "1"), RED);
     b.wire((bat, "-"), (jb, "2"), BLACK);
@@ -601,6 +614,45 @@ fn esp32_breadboard(lib: &Library) -> Project {
     b.jumper((bot, b.rail("B+", 42)), (bot, h('j', 42)), RED);
     b.jumper((bot, h('j', 47)), (bot, b.rail("B-", 47)), BLACK);
     b.desk();
+    b.finish()
+}
+
+fn gear_train(lib: &Library) -> Project {
+    let mut b = Bench::new(lib, "Gear train (motor + spur gears)", "Module 1 spur gears: 12 teeth on the motor, 36 + 12 compound on the first axle, 48 on the output with a beam glued to it (1:12). Change a gear's teeth or move it: it only meshes at m·(z1+z2)/2.");
+    b.desk();
+    let base_h = 6.0;
+    let base = b.part("shape_box", 20.0, 55.0, 0.0, &[("width", num(110.0)), ("depth", num(90.0)), ("height", num(base_h)), ("material", choice("Plywood"))]);
+    let lift = |b: &mut Bench, id: Id, z: f32| b.p.part_mut(id).unwrap().placement.pos[2] = z;
+    let glue = |b: &mut Bench, id: Id, to: Id| b.p.part_mut(id).unwrap().attached_to = Some(to);
+    let m = b.part("dc_motor", 0.0, 40.0, 0.0, &[("mount", choice("Vertical (shaft up)")), ("shaft", choice("Bare (for a gear or wheel)"))]);
+    lift(&mut b, m, base_h as f32);
+    glue(&mut b, m, base);
+    let gear = |b: &mut Bench, x: f32, y: f32, z: f32, teeth: f64, mat: &str| {
+        let g = b.part("gear", x, y, 0.0, &[("module", choice("1.0")), ("teeth", num(teeth)), ("thickness", num(5.0)), ("material", choice(mat))]);
+        b.p.part_mut(g).unwrap().placement.pos[2] = z;
+        g
+    };
+    let z0 = base_h as f32 + 22.0;
+    let g1 = gear(&mut b, 0.0, 40.0, z0, 12.0, "Brass");
+    glue(&mut b, g1, m);
+    // First axle: 36 teeth, with a 12-tooth pinion glued on top.
+    let axle1 = b.part("shape_cylinder", 24.0, 40.0, 0.0, &[("diameter", num(3.0)), ("height", num(f64::from(z0 - base_h as f32) + 10.0)), ("material", choice("Steel"))]);
+    lift(&mut b, axle1, base_h as f32);
+    let g2 = gear(&mut b, 24.0, 40.0, z0, 36.0, "POM (white)");
+    let g3 = gear(&mut b, 24.0, 40.0, z0 + 5.0, 12.0, "Nylon (black)");
+    glue(&mut b, g3, g2);
+    // Output axle: 48 teeth, 30 mm from the pinion.
+    let axle2 = b.part("shape_cylinder", 24.0, 70.0, 0.0, &[("diameter", num(3.0)), ("height", num(f64::from(z0 - base_h as f32) + 10.0)), ("material", choice("Steel"))]);
+    lift(&mut b, axle2, base_h as f32);
+    let g4 = gear(&mut b, 24.0, 70.0, z0 + 5.0, 48.0, "POM (white)");
+    let arm = b.part("shape_beam", 24.0 + 24.0, 70.0, 0.0, &[("holes", num(7.0)), ("material", choice("Aluminium"))]);
+    lift(&mut b, arm, z0 + 10.0);
+    glue(&mut b, arm, g4);
+    let _ = (axle1, axle2);
+    // 2 × AA straight onto the motor terminals.
+    let bat = b.part("battery", -80.0, 40.0, 90.0, &[("type", choice("2xAA"))]);
+    b.wire((bat, "+"), (m, "1"), RED);
+    b.wire((bat, "-"), (m, "2"), BLACK);
     b.finish()
 }
 

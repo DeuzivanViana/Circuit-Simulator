@@ -32,10 +32,12 @@ pub enum Category {
     Electromechanical,
     Display,
     Instrument,
+    /// Shapes, wheels and gears (no electrical model).
+    Mechanical,
 }
 
 impl Category {
-    pub const ALL: [Category; 10] = [
+    pub const ALL: [Category; 11] = [
         Category::Power,
         Category::Passive,
         Category::Semiconductor,
@@ -45,6 +47,7 @@ impl Category {
         Category::Switch,
         Category::Connector,
         Category::Electromechanical,
+        Category::Mechanical,
         Category::Instrument,
     ];
     pub fn label(self) -> &'static str {
@@ -59,6 +62,7 @@ impl Category {
             Category::Electromechanical => "Motors & Relays",
             Category::Display => "Displays",
             Category::Instrument => "Instruments",
+            Category::Mechanical => "Mechanics & shapes",
         }
     }
 }
@@ -377,6 +381,9 @@ impl Library {
 
 /// Mass of a component (kg) for rigid-body mechanics (typical datasheet / scale values).
 pub fn mass_kg(def: &str, params: &Params) -> f64 {
+    if let Some(m) = parts::mechanical::mass(def, params) {
+        return m;
+    }
     match def {
         "quad_frame" => 0.160,
         "quad_motor" => 0.028 + 0.005 + 0.007,

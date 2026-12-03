@@ -60,6 +60,9 @@ pub enum Shape {
     /// tools/blender/make_models.py), authored in footprint coordinates. `center` and
     /// `size` are its bounding box, moved by the same offset as the model.
     Model,
+    /// Involute spur gear along Z: `size` = [tip diameter, tip diameter, face width],
+    /// `model` = tooth count.
+    Gear,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

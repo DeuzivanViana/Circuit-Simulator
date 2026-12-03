@@ -624,6 +624,38 @@ fn properties(ui: &Ui, fonts: &UiFonts, st: &mut UiState, app: &mut App) {
     st.show_props = open;
 }
 
+/// "Glued to" selector: the part rides on the chosen part's horn / shaft / gear.
+fn glue_ui(ui: &Ui, app: &mut App, part: &cs_project::Part) {
+    let ids: Vec<Id> = app.project.parts.iter().filter(|p| p.id != part.id && p.def != "breadboard" && !app.attached_below(part.id, p.id)).map(|p| p.id).collect();
+    let mut labels = vec!["(not glued)".to_string()];
+    let mut cur = 0;
+    for (i, pid) in ids.iter().enumerate() {
+        let p = app.project.part(*pid).unwrap();
+        let name = app.lib.get(&p.def).map_or(p.def.as_str(), |d| d.name);
+        labels.push(format!("{}  {}", p.refdes, name));
+        if part.attached_to == Some(*pid) {
+            cur = i + 1;
+        }
+    }
+    if ui.combo_simple_string("Glued to", &mut cur, &labels) {
+        app.checkpoint();
+        let target = if cur == 0 { None } else { Some(ids[cur - 1]) };
+        if let Some(p) = app.project.part_mut(part.id) {
+            p.attached_to = target;
+        }
+    }
+    if ui.is_item_hovered() {
+        ui.tooltip_text("Glue it to a servo or motor and it turns with the horn / shaft (its mass and inertia load the motor), or to any other part to move with it.");
+    }
+    ui.same_line();
+    if ui.small_button("Touching") {
+        app.glue_to_touching(part.id);
+    }
+    if ui.is_item_hovered() {
+        ui.tooltip_text("Glue it to the part it touches (the one whose box overlaps it most).");
+    }
+}
+
 fn group_props(ui: &Ui, fonts: &UiFonts, app: &mut App) {
     let n = app.group.len();
     let boards = app.group.iter().filter(|g| matches!(g, crate::app::GroupItem::Board(_))).count();
@@ -685,6 +717,9 @@ fn part_props(ui: &Ui, fonts: &UiFonts, st: &mut UiState, app: &mut App, id: Id)
         if let Some(p) = app.project.part_mut(id) {
             p.refdes = refdes;
         }
+    }
+    if def.free_standing {
+        glue_ui(ui, app, &part);
     }
     ui.spacing();
     {

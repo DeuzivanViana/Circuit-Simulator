@@ -9,6 +9,7 @@ mod sensors;
 mod electromech;
 mod ics;
 mod mcu;
+pub mod mechanical;
 mod modules;
 pub use modules::oled_color;
 mod passive;
@@ -34,6 +35,7 @@ pub fn all() -> Vec<ComponentDef> {
     v.extend(sensors::defs());
     v.extend(aero::defs());
     v.extend(electromech::defs());
+    v.extend(mechanical::defs());
     v
 }
 
