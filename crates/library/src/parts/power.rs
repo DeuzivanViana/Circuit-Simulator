@@ -121,9 +121,10 @@ pub fn defs() -> Vec<ComponentDef> {
                     Primitive::cuboid([0.0, 0.0, 1.5], [7.5, 5.0, 3.0], Material::STEEL),
                     Primitive::cuboid([0.0, -2.4, 1.6], [6.0, 0.3, 1.9], Material::Plastic([20, 20, 20])),
                 ];
+                // The opening faces -y: place it on the board edge, mouth slightly
+                // overhanging, like the real thing.
                 if p.b("plugged") {
-                    body.push(Primitive::cuboid([0.0, -8.0, 1.6], [10.0, 12.0, 6.0], Material::BLACK_PLASTIC));
-                    body.push(Primitive::cylinder([0.0, -24.0, 1.6], Axis::Y, 3.5, 20.0, Material::BLACK_PLASTIC));
+                    body.extend(usb_micro_plug([0.0, -2.5, 1.5], Axis::Y));
                 }
                 Footprint { pads, body, courtyard: [8.0, 6.0], is_module: false }
             },

@@ -93,15 +93,32 @@ pub fn defs() -> Vec<ComponentDef> {
                     Primitive::cylinder([0.0, 20.0, 2.0], Axis::Y, 1.6, 26.0, Material::Plastic([20, 20, 20])),
                     Primitive::cylinder([6.0, 20.0, 2.0], Axis::Y, 1.6, 26.0, Material::Plastic([20, 20, 20])),
                 ];
+                let mut body = body;
+                // Input side: 16 AWG battery leads with tinned ends, and the servo lead
+                // (brown GND, red BEC unused on this opto ESC, orange signal) ending in a
+                // female 3-pin housing.
+                for (x, c) in [(-5.0, [200, 30, 30]), (-1.5, [25, 25, 25])] {
+                    body.push(Primitive::cylinder([x, -21.25, 2.5], Axis::Y, 2.6, 29.5, Material::Plastic(c)));
+                    body.push(Primitive::cylinder([x, -37.0, 2.5], Axis::Y, 1.4, 2.0, Material::Tin));
+                }
+                for (x, c) in [(2.0, [120, 70, 35]), (4.54, [200, 40, 40]), (7.08, [235, 140, 30])] {
+                    body.push(Primitive::cylinder([x, -16.25, 1.5], Axis::Y, 1.0, 19.5, Material::Plastic(c)));
+                }
+                body.push(Primitive::cuboid([4.54, -33.0, 1.5], [7.62, 14.0, 2.5], Material::BLACK_PLASTIC));
                 let pads = vec![
-                    Pad::terminal("1", "BAT+", -6.0, -12.0, 3.0, 2.0),
-                    Pad::terminal("2", "BAT-", 0.0, -12.0, 3.0, 2.0),
-                    Pad::terminal("3", "SIGNAL", 6.0, -12.0, 3.0, 1.2),
+                    Pad::terminal("1", "BAT+ (red lead)", -5.0, -38.0, 2.5, 1.4),
+                    Pad::terminal("2", "BAT- (black lead)", -1.5, -38.0, 2.5, 1.4),
+                    Pad::terminal("3", "SIGNAL (orange)", 7.08, -40.0, 1.5, 1.0),
+                    Pad::terminal("4", "GND (brown)", 2.0, -40.0, 1.5, 1.0),
                 ];
-                Footprint { pads, body, courtyard: [30.0, 70.0], is_module: true }
+                Footprint { pads, body, courtyard: [30.0, 84.0], is_module: true }
             },
             build: |p, ctx| {
                 let (bp, bn, sig) = (ctx.pin("1"), ctx.pin("2"), ctx.pin("3"));
+                // The servo-lead ground is the battery negative inside the ESC.
+                let sg = ctx.pin("4");
+                let n = ctx.name("sig_gnd");
+                ctx.circuit.add_device(Resistor::new(n, sg, bn, 0.02));
                 let model = match p.s("model") {
                     "2207 1750KV + 5\" tri" => BldcModel::quad_2207_1750kv(),
                     "1104 7500KV + 2\"" => BldcModel::micro_1104_7500kv(),

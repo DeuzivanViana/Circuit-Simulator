@@ -24,7 +24,7 @@ pub fn all() -> Vec<Example> {
         Example { id: "nano_servo_esc", title: "Nano: servo + drone motor", description: "Nano generating servo and ESC pulses with Timer1. 3S LiPo powers a 2204 2300 KV motor with a 5045 prop; the pot sets angle and throttle. Mechanics in Box3D.", build: nano_servo_esc },
         Example { id: "rf_link", title: "433 MHz radio link (2 Nanos)", description: "Two Arduino Nanos on breadboards: one sends its pot and button through an FS1000A transmitter (UART 2400 baud, framed packets with checksum), the other receives them with an XY-MK-5V, shows them on an OLED, dims an LED and logs to Serial. The UART bits really travel over the pins and the radio link.", build: rf_link },
         Example { id: "breadboard_555", title: "555 flasher on a breadboard", description: "NE555 astable built on a half breadboard: the DIP straddles the centre channel, power from the rails. Same circuit as the soldered version.", build: breadboard_555 },
-        Example { id: "esp32_breadboard", title: "ESP32 DevKit on a breadboard", description: "ESP32 DevKit V1 on a full breadboard powered from its USB port (click it). Only the power path is simulated: Xtensa firmware does not run yet.", build: esp32_breadboard },
+        Example { id: "esp32_breadboard", title: "ESP32 DevKit on two breadboards", description: "ESP32 DevKit V1 straddling two breadboards (inner rails removed), powered from its USB port (click it). Only the power path is simulated: Xtensa firmware does not run yet.", build: esp32_breadboard },
         Example { id: "quad_flight", title: "Flyable quadcopter", description: "250 mm X quad: ATmega328P flight controller (real firmware: PPM decoding, MPU-6050 over I²C, complementary filter, cascaded PID, 488 Hz ESC PWM), four 2204 motors on 5\" props, 3S LiPo. The airframe is a free Box3D rigid body pushed by the propellers. Press Fly, arm with Enter, climb with W.", build: quad_flight },
         Example { id: "nano_blink", title: "Arduino Nano blink", description: "The classic: D13 LED toggling every 500 ms, powered from USB, log on the serial monitor.", build: nano_blink },
     ]
@@ -96,12 +96,8 @@ impl<'a> Bench<'a> {
 
     /// Board-local y of breadboard row 'a'..'j'.
     pub fn row(&self, r: char) -> f32 {
-        let i = (r as u8 - b'a') as f32;
-        if i < 5.0 {
-            3.81 + (4.0 - i) * 2.54
-        } else {
-            -3.81 - (i - 5.0) * 2.54
-        }
+        let l = cs_library::parts::breadboard::layout(&self.bb_size);
+        cs_library::parts::breadboard::row_y_in(&l, (r as u8 - b'a') as usize)
     }
 
     /// Rail hole of the current breadboard nearest to column `col`.
@@ -342,7 +338,7 @@ pub fn nano_board(b: &mut Bench, at: [f32; 3], firmware: &str) -> (Id, Id, Id) {
     let j1 = b.part("pin_header", 0.0, -7.62, 0.0, &[("pins", num(15.0)), ("labels", choice("D1/TX,D0/RX,RST,GND,D2,D3,D4,D5,D6,D7,D8,D9,D10,D11,D12"))]);
     let j2 = b.part("pin_header", 0.0, 7.62, 180.0, &[("pins", num(15.0)), ("labels", choice("D13,3V3,AREF,A0,A1,A2,A3,A4,A5,A6,A7,5V,RST,GND,VIN"))]);
     let u = b.part("atmega328p", 1.0, 0.0, 45.0, &[("package", choice("TQFP-32")), ("firmware", choice(firmware))]);
-    let usb = b.part("usb_micro", 19.6, 0.0, -90.0, &[]);
+    let usb = b.part("usb_micro", 19.6, 0.0, 90.0, &[]);
     let ds = b.part("diode", 14.5, -3.6, 0.0, &[("part", choice("1N5819")), ("package", choice("SMD"))]);
     let sw = b.part("push_button", 12.0, 2.0, 0.0, &[]);
     let y = b.part("crystal", -9.5, 0.0, 90.0, &[("freq", choice("16MHz"))]);
@@ -428,26 +424,32 @@ fn nano_servo_esc(lib: &Library) -> Project {
     let cin = b.part("capacitor_electrolytic", -2.0, 8.0, 0.0, &[("value", num(100e-6)), ("voltage", choice("25V"))]);
     let cout = b.part("capacitor_electrolytic", 18.0, 10.0, 0.0, &[("value", num(220e-6)), ("voltage", choice("16V"))]);
     let hs = b.part("pin_header", 4.0, -10.0, 0.0, &[("pins", num(3.0)), ("labels", choice("GND,SERVO+,SIG"))]);
-    let he = b.part("pin_header", 4.0, -3.0, 0.0, &[("pins", num(3.0)), ("labels", choice("BAT+,BAT-,ESC"))]);
+    let he = b.part("pin_header", 4.0, -3.0, 0.0, &[("pins", num(3.0)), ("labels", choice("GND,NC,ESC"))]);
     b.power_net(&[(h, "1"), (rv, "B")]);
     b.net(&[(h, "3"), (rv, "W")]);
     b.net(&[(h, "4"), (hs, "3")]);
     b.net(&[(h, "5"), (he, "3")]);
-    b.power_net(&[(jb, "1"), (cin, "+"), (reg, "IN"), (he, "1")]);
+    b.power_net(&[(jb, "1"), (cin, "+"), (reg, "IN")]);
     b.power_net(&[(reg, "OUT"), (cout, "+"), (hs, "2")]);
-    b.power_net(&[(jb, "2"), (h, "2"), (rv, "A"), (cin, "-"), (reg, "GND"), (cout, "-"), (hs, "1"), (he, "2")]);
+    b.power_net(&[(jb, "2"), (h, "2"), (rv, "A"), (cin, "-"), (reg, "GND"), (cout, "-"), (hs, "1"), (he, "1")]);
     b.desk();
-    let bat = b.part("battery", 80.0, 42.0, 90.0, &[("type", choice("LiPo 3S 2200mAh"))]);
-    let servo = b.part("servo", 30.0, 95.0, 0.0, &[]);
-    let motor = b.part("drone_motor", -40.0, 100.0, 0.0, &[]);
+    let bat = b.part("battery", 95.0, 26.0, 90.0, &[("type", choice("LiPo 3S 2200mAh"))]);
+    let servo = b.part("servo", -40.0, 100.0, 0.0, &[]);
+    let motor = b.part("drone_motor", 55.0, 115.0, 0.0, &[]);
     b.wire((bat, "+"), (jb, "1"), RED);
     b.wire((bat, "-"), (jb, "2"), BLACK);
     b.wire((hs, "1"), (servo, "1"), [110, 60, 30]);
     b.wire((hs, "2"), (servo, "2"), RED);
     b.wire((hs, "3"), (servo, "3"), ORANGE);
-    b.wire((he, "1"), (motor, "BAT+"), RED);
-    b.wire((he, "2"), (motor, "BAT-"), BLACK);
-    b.wire((he, "3"), (motor, "SIGNAL"), WHITE);
+    // The ESC takes its power straight from the pack on 16 AWG leads (up to ~15 A),
+    // and only the signal and its ground from the board.
+    b.wire((bat, "+"), (motor, "1"), RED);
+    b.wire((bat, "-"), (motor, "2"), BLACK);
+    for w in b.p.wires.iter_mut().rev().take(2) {
+        w.awg = 16;
+    }
+    b.wire((he, "1"), (motor, "4"), [120, 70, 35]);
+    b.wire((he, "3"), (motor, "3"), ORANGE);
     b.wire((j2, "12"), (h, "1"), RED);
     b.wire((j2, "14"), (h, "2"), BLACK);
     b.wire((j2, "4"), (h, "3"), ORANGE);
@@ -576,22 +578,23 @@ fn breadboard_555(lib: &Library) -> Project {
 }
 
 fn esp32_breadboard(lib: &Library) -> Project {
-    let mut b = Bench::new(lib, "ESP32 DevKit on a breadboard", "Click the DevKit (or tick 'USB cable plugged') to power it from USB: the AMS1117 makes 3.3 V and the power LED lights. A 3.3 V rail feeds an LED through 330 Ω. Firmware is not executed yet.");
-    let bb = b.breadboard("830", [0.0, 0.0, 0.0]);
-    // Rows b and j (25.4 mm apart): one row free on the top side, none at the bottom.
-    let esp = b.part("esp32_devkit", b.col(20.0), (b.row('b') + b.row('j')) * 0.5, 0.0, &[("plugged", flag(true))]);
-    let r = b.part("resistor", b.col(44.0), b.row('c'), 0.0, &[("value", num(330.0))]);
-    let d = b.part("led", b.col(46.5), b.row('c'), 0.0, &[("color", choice("Blue"))]);
-    let _ = (r, d);
-    b.desk();
-    let _ = esp;
-    // 3V3 is the right-hand pin 15 of the bottom row (column 20 - 7 = 13 in row j).
+    let mut b = Bench::new(lib, "ESP32 DevKit on two breadboards", "The DevKit is 25.4 mm wide, too wide for one breadboard, so it straddles two with the inner power rails peeled off: its pins sit in row j of the upper board and row a of the lower one, leaving four free holes beside every pin. Click the DevKit (or tick 'USB cable plugged') to power it from USB: the AMS1117 makes 3.3 V and the power LED lights. A 3.3 V rail feeds an LED through 330 Ω. Firmware is not executed yet.");
+    // Upper board keeps its top rails, lower board its bottom rails. Their hole rows j
+    // and a end up exactly 25.4 mm apart.
+    let top = b.breadboard("830-T", [0.0, 31.57, 0.0]);
+    let row_j = b.row('j');
+    let esp = b.part("esp32_devkit", b.col(20.0), row_j - 12.7, 0.0, &[("plugged", flag(true))]);
+    let bot = b.breadboard("830-B", [0.0, -31.57, 0.0]);
+    let r = b.part("resistor", b.col(44.0), b.row('h'), 0.0, &[("value", num(330.0))]);
+    let d = b.part("led", b.col(46.5), b.row('h'), 0.0, &[("color", choice("Blue"))]);
+    let _ = (r, d, esp, top);
+    // Lower header (row a of the lower board): 3V3 on column 13, GND on 14.
     let h = |c: char, n: usize| format!("{c}{n}");
-    b.jumper((bb, h('f', 13)), (bb, b.rail("B+", 13)), RED);
-    b.jumper((bb, h('i', 14)), (bb, b.rail("B-", 14)), BLACK);
-    b.jumper((bb, b.rail("B+", 42)), (bb, h('a', 42)), RED);
-    b.jumper((bb, h('a', 47)), (bb, b.rail("T-", 47)), BLACK);
-    b.jumper((bb, b.rail("T-", 30)), (bb, b.rail("B-", 30)), BLACK);
+    b.jumper((bot, h('d', 13)), (bot, b.rail("B+", 13)), RED);
+    b.jumper((bot, h('d', 14)), (bot, b.rail("B-", 14)), BLACK);
+    b.jumper((bot, b.rail("B+", 42)), (bot, h('j', 42)), RED);
+    b.jumper((bot, h('j', 47)), (bot, b.rail("B-", 47)), BLACK);
+    b.desk();
     b.finish()
 }
 

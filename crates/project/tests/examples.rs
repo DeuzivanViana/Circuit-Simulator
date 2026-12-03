@@ -245,6 +245,10 @@ fn esp32_devkit_powers_up() {
     let esp = p.parts.iter().find(|x| x.def == "esp32_devkit").unwrap().id;
     let v = rt.pad_voltage(&PadRef::new(esp, "30")).unwrap();
     assert!((v - 3.3).abs() < 0.1, "3V3 = {v}");
+    // The lower header sits in the other breadboard: the blue LED on its rail lights.
+    let led = p.parts.iter().find(|x| x.def == "led").unwrap().id;
+    let glow = rt.snapshot(0, true, 1.0).parts.get(&led).map_or(0.0, |s| s.glow);
+    assert!(glow > 0.03, "LED glow {glow}");
 }
 
 #[test]

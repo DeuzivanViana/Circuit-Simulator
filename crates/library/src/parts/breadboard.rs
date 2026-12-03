@@ -20,16 +20,45 @@ pub struct Layout {
     pub rail_holes: usize,
     /// Body outline (mm).
     pub size: [f32; 2],
+    /// Which power-rail pairs are attached (real rails peel off: two boards with the
+    /// inner rails removed hold a wide module such as the ESP32 DevKit).
+    pub top_rail: bool,
+    pub bottom_rail: bool,
+    /// Offset of the hole lattice from the body centre along y (non-zero when one rail
+    /// pair is removed and the body is shorter on that side).
+    pub y_shift: f32,
 }
 
-pub const SIZES: [&str; 3] = ["830", "400", "170"];
+/// Sizes. "-T" keeps only the top rail pair, "-B" only the bottom one.
+pub const SIZES: [&str; 5] = ["830", "830-T", "830-B", "400", "170"];
+
+/// Distance from row a / j to the body edge when no rail is attached on that side.
+const EDGE_NO_RAIL: f32 = 3.53;
 
 pub fn layout(size: &str) -> Layout {
-    match size {
-        "400" => Layout { tie_points: 400, columns: 30, rail_holes: 25, size: [82.6, 54.6] },
-        "170" => Layout { tie_points: 170, columns: 17, rail_holes: 0, size: [46.0, 35.0] },
-        _ => Layout { tie_points: 830, columns: 63, rail_holes: 50, size: [165.1, 54.6] },
+    let (base, suffix) = size.split_once('-').unwrap_or((size, ""));
+    let mut l = match base {
+        "400" => Layout { tie_points: 400, columns: 30, rail_holes: 25, size: [82.6, 54.6], top_rail: true, bottom_rail: true, y_shift: 0.0 },
+        "170" => Layout { tie_points: 170, columns: 17, rail_holes: 0, size: [46.0, 35.0], top_rail: false, bottom_rail: false, y_shift: 0.0 },
+        _ => Layout { tie_points: 830, columns: 63, rail_holes: 50, size: [165.1, 54.6], top_rail: true, bottom_rail: true, y_shift: 0.0 },
+    };
+    if l.rail_holes > 0 && (suffix == "T" || suffix == "B") {
+        let full = l.size[1] * 0.5;
+        let short = 13.97 + EDGE_NO_RAIL;
+        l.size[1] = full + short;
+        // Keep the body centred on the board origin: move the holes towards the side
+        // that lost its rail.
+        let shift = (full - short) * 0.5;
+        if suffix == "T" {
+            l.bottom_rail = false;
+            l.y_shift = -shift;
+        } else {
+            l.top_rail = false;
+            l.y_shift = shift;
+        }
+        l.tie_points -= 2 * l.rail_holes as u16;
     }
+    l
 }
 
 const ROWS: [char; 10] = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'];
@@ -40,7 +69,19 @@ pub fn rails(l: &Layout) -> Vec<(&'static str, f32, bool)> {
         return Vec::new();
     }
     // Rows sit on the 1.27 mm-offset grid, rails too (3 pitches beyond row a / j).
-    vec![("T+", 24.13, true), ("T-", 21.59, false), ("B-", -21.59, false), ("B+", -24.13, true)]
+    let mut v = Vec::new();
+    if l.top_rail {
+        v.extend([("T+", 24.13 + l.y_shift, true), ("T-", 21.59 + l.y_shift, false)]);
+    }
+    if l.bottom_rail {
+        v.extend([("B-", -21.59 + l.y_shift, false), ("B+", -24.13 + l.y_shift, true)]);
+    }
+    v
+}
+
+/// Board-local y of row `r` (0 = a .. 9 = j).
+pub fn row_y_in(l: &Layout, r: usize) -> f32 {
+    row_y(r) + l.y_shift
 }
 
 fn row_y(r: usize) -> f32 {
@@ -71,7 +112,7 @@ pub fn holes(size: &str) -> Vec<(String, [f32; 2])> {
     let mut v = Vec::with_capacity(l.tie_points as usize);
     for c in 0..l.columns {
         for (r, ch) in ROWS.iter().enumerate() {
-            v.push((format!("{ch}{}", c + 1), [col_x(&l, c), row_y(r)]));
+            v.push((format!("{ch}{}", c + 1), [col_x(&l, c), row_y_in(&l, r)]));
         }
     }
     for (name, y, _) in rails(&l) {
@@ -128,7 +169,7 @@ pub fn rail_hole(size: &str, rail: &str, col: usize) -> String {
 /// Grid origin of the holes (offset of the hole lattice from the board centre).
 pub fn grid_origin(size: &str) -> [f32; 2] {
     let l = layout(size);
-    [col_x(&l, 0).rem_euclid(PITCH), row_y(0).rem_euclid(PITCH)]
+    [col_x(&l, 0).rem_euclid(PITCH), row_y_in(&l, 0).rem_euclid(PITCH)]
 }
 
 pub fn defs() -> Vec<ComponentDef> {

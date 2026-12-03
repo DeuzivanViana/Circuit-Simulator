@@ -581,3 +581,28 @@ mod tests {
         assert!((f.pads[7].pos[1] - f.pads[0].pos[1] - 7.62).abs() < 1e-4);
     }
 }
+
+/// A micro-B USB cable plugged into a receptacle whose mouth is at `mouth` (centre of
+/// the opening) and faces the negative `axis` direction (X or Y): metal insert,
+/// overmould, strain relief and a length of cable.
+pub fn usb_micro_plug(mouth: [f32; 3], axis: Axis) -> Vec<Primitive> {
+    let at = |d: f32| match axis {
+        Axis::X => [mouth[0] - d, mouth[1], mouth[2]],
+        _ => [mouth[0], mouth[1] - d, mouth[2]],
+    };
+    // (length along the cable, width across, height).
+    let bx = |d: f32, len: f32, w: f32, h: f32, m: Material| {
+        let size = match axis {
+            Axis::X => [len, w, h],
+            _ => [w, len, h],
+        };
+        Primitive::cuboid(at(d + len * 0.5), size, m)
+    };
+    let dark = Material::Plastic([34, 34, 36]);
+    vec![
+        bx(0.0, 1.4, 6.6, 1.7, Material::STEEL),
+        bx(1.4, 15.0, 10.6, 6.4, dark.clone()),
+        Primitive::cylinder(at(16.4 + 4.0), axis, 5.2, 8.0, dark.clone()),
+        Primitive::cylinder(at(24.4 + 17.5), axis, 3.6, 35.0, dark),
+    ]
+}

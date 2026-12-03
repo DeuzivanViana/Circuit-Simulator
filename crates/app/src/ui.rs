@@ -267,7 +267,7 @@ fn menu_bar(ui: &Ui, st: &mut UiState, app: &mut App) -> f32 {
             }
             ui.separator();
             ui.text_disabled("Solderless breadboards");
-            for (label, size) in [("Breadboard 830 (full)", "830"), ("Breadboard 400 (half)", "400"), ("Breadboard 170 (mini)", "170")] {
+            for (label, size) in [("Breadboard 830 (full)", "830"), ("Breadboard 830, bottom rail removed", "830-T"), ("Breadboard 830, top rail removed", "830-B"), ("Breadboard 400 (half)", "400"), ("Breadboard 170 (mini)", "170")] {
                 if ui.menu_item(label) {
                     app.add_breadboard(size);
                 }

@@ -12,7 +12,7 @@ pub fn defs() -> Vec<ComponentDef> {
         id: "esp32_devkit",
         name: "ESP32 DevKit V1 (30 pin)",
         category: Category::Microcontroller,
-        description: "ESP32-WROOM-32 development board (DOIT DevKit V1, 30 pins, rows 25.4 mm apart: it leaves one free row on a full breadboard, like the real one). AMS1117-3.3 regulator from VIN or USB, EN pull-up, power LED. Electrical model of the supply only: Xtensa firmware is not executed yet, so the GPIOs stay high-impedance.",
+        description: "ESP32-WROOM-32 development board (DOIT DevKit V1, 30 pins, rows 25.4 mm apart: too wide for one breadboard, it straddles two with the inner rails removed). AMS1117-3.3 regulator from VIN or USB, EN pull-up, power LED. Electrical model of the supply only: Xtensa firmware is not executed yet, so the GPIOs stay high-impedance.",
         prefix: "U",
         params: || {
             vec![
@@ -44,7 +44,9 @@ pub fn defs() -> Vec<ComponentDef> {
             body.push(Primitive::cuboid([-15.0, -6.0, top + 0.8], [6.5, 3.5, 1.6], Material::Epoxy).labeled("AMS1117"));
             body.push(Primitive::cuboid([-9.0, 8.0, top + 0.3], [1.6, 0.8, 0.6], Material::Lens([255, 40, 30])));
             body.push(Primitive::cuboid([-9.0, -8.0, top + 0.3], [1.6, 0.8, 0.6], Material::Lens([40, 120, 255])));
-            let _ = p;
+            if p.b("plugged") {
+                body.extend(usb_micro_plug([-26.4, 0.0, top + 1.4], Axis::X));
+            }
             Footprint { pads, body, courtyard: [52.0, 29.0], is_module: true }
         },
         build: |p, ctx| {

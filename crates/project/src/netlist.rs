@@ -157,12 +157,26 @@ pub fn build(project: &Project, lib: &Library) -> Netlist {
             let pos = [pad.pos[0] + contacts.placement.pos[0], pad.pos[1] + contacts.placement.pos[1]];
             lattice.insert(((pos[0] / 1.27).round() as i32, (pos[1] / 1.27).round() as i32), (i, pos));
         }
-        for part in project.parts.iter().filter(|p| p.placement.board == Some(board.id) && p.def != "breadboard") {
+        // Parts on this breadboard, and parts on a neighbouring breadboard at the same
+        // height whose pins reach over (a wide module straddling two boards).
+        let top = board.position[2] + board.thickness;
+        for part in project.parts.iter().filter(|p| p.def != "breadboard") {
+            let Some(owner) = part.placement.board.and_then(|b| project.board(b)) else { continue };
+            if owner.id != board.id && (!owner.is_breadboard() || (owner.position[2] + owner.thickness - top).abs() > 0.5) {
+                continue;
+            }
             let Some(pfp) = footprint_of(lib, part) else { continue };
             let (s, c) = part.placement.rotation_deg.to_radians().sin_cos();
             for pad in pfp.pads.iter().filter(|p| p.drill.is_some()) {
-                let x = part.placement.pos[0] + pad.pos[0] * c - pad.pos[1] * s;
-                let y = part.placement.pos[1] + pad.pos[0] * s + pad.pos[1] * c;
+                let mut x = part.placement.pos[0] + pad.pos[0] * c - pad.pos[1] * s;
+                let mut y = part.placement.pos[1] + pad.pos[0] * s + pad.pos[1] * c;
+                if owner.id != board.id {
+                    let l = board.to_local(owner.to_world([x, y, 0.0]));
+                    if !board.contains_local(l[0], l[1]) {
+                        continue;
+                    }
+                    (x, y) = (l[0], l[1]);
+                }
                 // Nearest hole within reach of the spring contact (pins bend a little).
                 let (kx, ky) = ((x / 1.27).round() as i32, (y / 1.27).round() as i32);
                 let best = (-1..=1)

@@ -517,14 +517,18 @@ impl Scene {
                 let base = material_pbr(&p.material);
                 let fade = (1.0 - (rpm - 900.0) / 3000.0).clamp(0.12, 1.0);
                 self.primitive(&f, p, tint(base.alpha(0.6 * fade)));
-                // Disc of the swept circle, centred on the shaft.
-                let o = if p.shape == Shape::Model { p.model_offset() } else { p.center };
-                let d = if p.shape == Shape::Model {
-                    2.0 * ((p.center[0] - o[0]).abs() + p.size[0] * 0.5).max((p.center[1] - o[1]).abs() + p.size[1] * 0.5)
-                } else {
-                    p.size[0].max(p.size[1])
-                };
-                let disc = cs_library::Primitive { shape: Shape::Cylinder, center: [o[0], o[1], p.center[2]], size: [d, d, 0.25], axis: Axis::Z, material: p.material.clone(), tag: Tag::None, label: None, model: None };
+                // Disc of the swept circle, centred on the shaft and normal to the rotor axis.
+                let (c, ax) = rotor.unwrap_or((p.center, Axis::Z));
+                let k = match ax { Axis::X => 0, Axis::Y => 1, Axis::Z => 2 };
+                let o = if p.shape == Shape::Model { p.model_offset() } else { c };
+                let mut centre = o;
+                centre[k] = p.center[k];
+                let mut d: f32 = 0.0;
+                for j in (0..3).filter(|&j| j != k) {
+                    let reach = if p.shape == Shape::Model { (p.center[j] - o[j]).abs() + p.size[j] * 0.5 } else { p.size[j] * 0.5 + (p.center[j] - c[j]).abs() };
+                    d = d.max(2.0 * reach);
+                }
+                let disc = cs_library::Primitive { shape: Shape::Cylinder, center: centre, size: [d, d, 0.25], axis: ax, material: p.material.clone(), tag: Tag::None, label: None, model: None };
                 self.primitive(&frame, &disc, tint(base.alpha(0.16)));
                 continue;
             }
@@ -695,7 +699,7 @@ impl Scene {
         }
         self.push(mesh, frame.mul(&Mat4::translate([0.0, 0.0, t * 0.5])).mul(&Mat4::scale([1.0, 1.0, t])), body);
         let holes = bb::holes(size);
-        let tag = size.parse::<u64>().unwrap_or(0);
+        let tag = size.bytes().fold(0u64, |h, c| h.wrapping_mul(31).wrapping_add(u64::from(c))) & 0x0000_FFFF_FFFF_FFFF;
         let (kb, ko) = (0xBB00_0000_0000_0000 | (tag << 1), 0xBB00_0000_0000_0000 | (tag << 1) | 1);
         if !self.dynamic.contains_key(&kb) || !self.dynamic.contains_key(&ko) {
             let pts: Vec<[f32; 2]> = holes.iter().map(|h| h.1).collect();
@@ -837,27 +841,27 @@ impl Scene {
             }
             let board_of = |p: &PadRef| project.part(p.part).and_then(|x| x.placement.board);
             let (ba, bb) = (board_of(&w.a), board_of(&w.b));
-            let soldered = wire_is_soldered(project, w);
+            let ends = wire_ends(project, lib, w);
             if ba == bb && ba.is_some_and(|b| deltas.contains_key(&b)) {
                 // Both ends ride on the same flying board: the cached mesh moves with it.
                 self.delta = ba.and_then(|b| deltas.get(&b)).copied();
-                self.wire(a, b, pbr, !soldered);
+                self.wire(a, b, pbr, ends, wire_radius(w.awg));
                 self.delta = None;
             } else if ba.is_some_and(|b| deltas.contains_key(&b)) || bb.is_some_and(|b| deltas.contains_key(&b)) {
                 let (Some(a), Some(b)) = (project.pad_world_posed(lib, &w.a, &snap.poses), project.pad_world_posed(lib, &w.b, &snap.poses)) else { continue };
-                self.wire(a, b, pbr, !soldered);
+                self.wire(a, b, pbr, ends, wire_radius(w.awg));
             } else {
-                self.wire(a, b, pbr, !soldered);
+                self.wire(a, b, pbr, ends, wire_radius(w.awg));
             }
         }
         if let Some((a, b)) = hl.rubber {
-            self.wire(a, b, Pbr::solid([46, 214, 194], 0.0, 0.3).glow([0.05, 0.4, 0.35]).alpha(0.8), false);
+            self.wire(a, b, Pbr::solid([46, 214, 194], 0.0, 0.3).glow([0.05, 0.4, 0.35]).alpha(0.8), [false, false], WIRE_RADIUS);
         }
         self.flush(cam);
         self.gc_dynamic();
     }
 
-    fn wire(&mut self, a: [f32; 3], b: [f32; 3], pbr: Pbr, housings: bool) {
+    fn wire(&mut self, a: [f32; 3], b: [f32; 3], pbr: Pbr, housings: [bool; 2], radius: f32) {
         let pts = wire_path(a, b, housings);
         let key = {
             use std::hash::{Hash, Hasher};
@@ -868,18 +872,19 @@ impl Scene {
                 }
             }
             housings.hash(&mut h);
+            radius.to_bits().hash(&mut h);
             h.finish()
         };
         match self.dynamic.get_mut(&key) {
             Some(e) => e.1 = true,
             None => {
-                let m = mesh::tube(&pts, WIRE_RADIUS, 12);
+                let m = mesh::tube(&pts, radius, 12);
                 self.dynamic.insert(key, (m, true));
             }
         }
         self.push(MeshKind::Dynamic(key), Mat4::IDENTITY, pbr);
-        if housings {
-            for e in [a, b] {
+        for (e, h) in [(a, housings[0]), (b, housings[1])] {
+            if h {
                 // Dupont housing (2.54 mm square, 14 mm long) with its crimp and pin.
                 let housing = Pbr::solid([20, 20, 22], 0.0, 0.55);
                 self.push(MeshKind::Cube, Mat4::translate(add3(e, [0.0, 0.0, DUPONT_LIFT * 0.5 + 0.8])).mul(&Mat4::scale([2.5, 2.5, DUPONT_LIFT])), housing);
@@ -1120,21 +1125,28 @@ impl Scene {
 
 /// Jumper wire conductor radius (22 AWG with PVC insulation: ~1.6 mm diameter).
 pub const WIRE_RADIUS: f32 = 0.8;
+/// Outer radius of an insulated wire of the given gauge (PVC ≈ 0.48 mm wall).
+pub fn wire_radius(awg: u8) -> f32 {
+    let d = 0.127 * 92f32.powf((36.0 - f32::from(awg)) / 39.0);
+    (d + 0.96) * 0.5
+}
 /// Height of a Dupont housing above the pad it is plugged onto.
 pub const DUPONT_LIFT: f32 = 14.0;
 
 /// Centre line of a jumper wire: straight out of each housing, then a smooth cubic
-/// Bézier arch whose height grows with the span.
-pub fn wire_path(a: [f32; 3], b: [f32; 3], housings: bool) -> Vec<[f32; 3]> {
-    let lift_end = if housings { DUPONT_LIFT + 2.0 } else { 0.0 };
-    let (a0, b0) = (add3(a, [0.0, 0.0, lift_end]), add3(b, [0.0, 0.0, lift_end]));
+/// Bézier arch whose height grows with the span. `housings[i]`: end i is a Dupont
+/// connector standing on its pin; otherwise it is a bare lead (soldered, clamped).
+pub fn wire_path(a: [f32; 3], b: [f32; 3], housings: [bool; 2]) -> Vec<[f32; 3]> {
+    let lift_of = |h: bool| if h { DUPONT_LIFT + 2.0 } else { 0.0 };
+    let (a0, b0) = (add3(a, [0.0, 0.0, lift_of(housings[0])]), add3(b, [0.0, 0.0, lift_of(housings[1])]));
     let d = len3(sub3(a0, b0));
-    // Soldered leads on a frame are dressed close to it; jumpers arch freely.
-    let lift = if housings { (d * 0.35).clamp(8.0, 70.0) } else { (d * 0.12).clamp(2.0, 18.0) };
+    // Soldered leads are dressed close to the parts; jumpers arch freely.
+    let any = housings[0] || housings[1];
+    let lift = if any { (d * 0.35).clamp(8.0, 70.0) } else { (d * 0.12).clamp(2.0, 18.0) };
     let (p0, p1, p2, p3) = (a0, add3(a0, [0.0, 0.0, lift]), add3(b0, [0.0, 0.0, lift]), b0);
     let n = ((d / 3.0) as usize).clamp(16, 64);
     let mut pts = Vec::with_capacity(n + 3);
-    if housings {
+    if housings[0] {
         pts.push(add3(a, [0.0, 0.0, DUPONT_LIFT]));
     }
     for i in 0..=n {
@@ -1142,22 +1154,31 @@ pub fn wire_path(a: [f32; 3], b: [f32; 3], housings: bool) -> Vec<[f32; 3]> {
         let u = 1.0 - t;
         pts.push(add3(add3(scale3(p0, u * u * u), scale3(p1, 3.0 * u * u * t)), add3(scale3(p2, 3.0 * u * t * t), scale3(p3, t * t * t))));
     }
-    if housings {
+    if housings[1] {
         pts.push(add3(b, [0.0, 0.0, DUPONT_LIFT]));
     }
     pts
 }
 
 /// Sampling used for picking (same path as the drawn wire).
-pub fn wire_points(a: [f32; 3], b: [f32; 3], housings: bool) -> Vec<[f32; 3]> {
+pub fn wire_points(a: [f32; 3], b: [f32; 3], housings: [bool; 2]) -> Vec<[f32; 3]> {
     wire_path(a, b, housings)
 }
 
-/// Wires that touch an airframe are soldered leads (no Dupont housings).
-pub fn wire_is_soldered(project: &Project, w: &cs_project::Wire) -> bool {
-    [&w.a, &w.b].iter().any(|p| {
-        project.part(p.part).and_then(|x| x.placement.board).and_then(|b| project.board(b)).is_some_and(|b| b.kind == cs_project::BoardKind::Airframe)
-    })
+/// How each end of a wire meets its pad: a Dupont housing on pins and breadboard holes,
+/// a bare lead on terminals, screw terminals, solder tabs and anything on a flying frame.
+pub fn wire_ends(project: &Project, lib: &Library, w: &cs_project::Wire) -> [bool; 2] {
+    let end = |p: &PadRef| -> bool {
+        let Some(part) = project.part(p.part) else { return false };
+        if part.placement.board.and_then(|b| project.board(b)).is_some_and(|b| b.kind == cs_project::BoardKind::Airframe) {
+            return false;
+        }
+        if part.def == "screw_terminal" {
+            return false;
+        }
+        cs_project::footprint_of(lib, part).and_then(|fp| fp.pad(&p.pad).map(|pad| pad.drill.is_some())).unwrap_or(false)
+    };
+    [end(&w.a), end(&w.b)]
 }
 
 fn pivot(axis: Option<([f32; 3], Axis)>, angle: f32) -> Mat4 {

@@ -1,19 +1,19 @@
 {
-  "name": "ESP32 DevKit on a breadboard",
-  "description": "Click the DevKit (or tick 'USB cable plugged') to power it from USB: the AMS1117 makes 3.3 V and the power LED lights. A 3.3 V rail feeds an LED through 330 Ω. Firmware is not executed yet.",
+  "name": "ESP32 DevKit on two breadboards",
+  "description": "The DevKit is 25.4 mm wide, too wide for one breadboard, so it straddles two with the inner power rails peeled off: its pins sit in row j of the upper board and row a of the lower one, leaving four free holes beside every pin. Click the DevKit (or tick 'USB cable plugged') to power it from USB: the AMS1117 makes 3.3 V and the power LED lights. A 3.3 V rail feeds an LED through 330 Ω. Firmware is not executed yet.",
   "boards": [
     {
       "id": 1,
-      "name": "Breadboard 830",
+      "name": "Breadboard 730",
       "position": [
         0.0,
-        0.0,
+        31.57,
         0.0
       ],
       "rotation_deg": 0.0,
       "size": [
         165.1,
-        54.6
+        44.8
       ],
       "thickness": 8.5,
       "mask": "White",
@@ -21,7 +21,29 @@
       "holes": [],
       "copper_oz": 1.0,
       "kind": {
-        "Breadboard": "830"
+        "Breadboard": "830-T"
+      }
+    },
+    {
+      "id": 4,
+      "name": "Breadboard 730",
+      "position": [
+        0.0,
+        -31.57,
+        0.0
+      ],
+      "rotation_deg": 0.0,
+      "size": [
+        165.1,
+        44.8
+      ],
+      "thickness": 8.5,
+      "mask": "White",
+      "corner_radius": 1.5,
+      "holes": [],
+      "copper_oz": 1.0,
+      "kind": {
+        "Breadboard": "830-B"
       }
     }
   ],
@@ -32,7 +54,7 @@
       "refdes": "BB1",
       "params": {
         "size": {
-          "Choice": "830"
+          "Choice": "830-T"
         }
       },
       "placement": {
@@ -61,14 +83,33 @@
         "board": 1,
         "pos": [
           -30.48,
-          -1.2699995,
+          -31.57,
           0.0
         ],
         "rotation_deg": 0.0
       }
     },
     {
-      "id": 4,
+      "id": 5,
+      "def": "breadboard",
+      "refdes": "BB2",
+      "params": {
+        "size": {
+          "Choice": "830-B"
+        }
+      },
+      "placement": {
+        "board": 4,
+        "pos": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation_deg": 0.0
+      }
+    },
+    {
+      "id": 6,
       "def": "resistor",
       "refdes": "R1",
       "params": {
@@ -83,17 +124,17 @@
         }
       },
       "placement": {
-        "board": 1,
+        "board": 4,
         "pos": [
           30.48,
-          8.889999,
+          -3.9899998,
           0.0
         ],
         "rotation_deg": 0.0
       }
     },
     {
-      "id": 5,
+      "id": 7,
       "def": "led",
       "refdes": "LED1",
       "params": {
@@ -105,10 +146,10 @@
         }
       },
       "placement": {
-        "board": 1,
+        "board": 4,
         "pos": [
           36.829998,
-          8.889999,
+          -3.9899998,
           0.0
         ],
         "rotation_deg": 0.0
@@ -119,11 +160,11 @@
   "wires": [
     {
       "a": {
-        "part": 2,
-        "pad": "f13"
+        "part": 5,
+        "pad": "d13"
       },
       "b": {
-        "part": 2,
+        "part": 5,
         "pad": "B+10"
       },
       "color": [
@@ -135,11 +176,11 @@
     },
     {
       "a": {
-        "part": 2,
-        "pad": "i14"
+        "part": 5,
+        "pad": "d14"
       },
       "b": {
-        "part": 2,
+        "part": 5,
         "pad": "B-10"
       },
       "color": [
@@ -151,12 +192,12 @@
     },
     {
       "a": {
-        "part": 2,
+        "part": 5,
         "pad": "B+34"
       },
       "b": {
-        "part": 2,
-        "pad": "a42"
+        "part": 5,
+        "pad": "j42"
       },
       "color": [
         200,
@@ -167,28 +208,12 @@
     },
     {
       "a": {
-        "part": 2,
-        "pad": "a47"
+        "part": 5,
+        "pad": "j47"
       },
       "b": {
-        "part": 2,
-        "pad": "T-38"
-      },
-      "color": [
-        30,
-        30,
-        30
-      ],
-      "awg": 22
-    },
-    {
-      "a": {
-        "part": 2,
-        "pad": "T-24"
-      },
-      "b": {
-        "part": 2,
-        "pad": "B-24"
+        "part": 5,
+        "pad": "B-38"
       },
       "color": [
         30,
@@ -206,5 +231,5 @@
     "min_edge_step": 4e-6,
     "speed": 1.0
   },
-  "next_id": 6
+  "next_id": 8
 }

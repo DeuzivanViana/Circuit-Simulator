@@ -10,7 +10,7 @@ use raylib::ffi;
 
 use crate::camera::FlyCam;
 use crate::gfx::*;
-use crate::scene::{wire_is_soldered, wire_points, Highlights, Scene};
+use crate::scene::{wire_ends, wire_points, Highlights, Scene};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tool {
@@ -696,7 +696,7 @@ impl App {
         let mut best_wire = f32::MAX;
         for (i, w) in self.project.wires.clone().iter().enumerate() {
             let (Some(a), Some(b)) = (self.pad_pos(&w.a), self.pad_pos(&w.b)) else { continue };
-            for seg in wire_points(a, b, !wire_is_soldered(&self.project, w)).windows(2) {
+            for seg in wire_points(a, b, wire_ends(&self.project, &lib, w)).windows(2) {
                 let (dist, t) = ray_segment(o, d, seg[0], seg[1]);
                 if dist < 1.2 + t * 0.004 && t < best_wire {
                     best_wire = t;
