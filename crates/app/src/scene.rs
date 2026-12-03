@@ -93,7 +93,7 @@ struct Item {
 #[derive(Default)]
 pub struct Highlights {
     pub selected_parts: Vec<Id>,
-    pub selected_board: Option<Id>,
+    pub selected_boards: Vec<Id>,
     pub selected_wire: Option<usize>,
     pub selected_trace: Option<usize>,
     pub hover_part: Option<Id>,
@@ -103,6 +103,8 @@ pub struct Highlights {
     pub ghost: Option<(Part, bool)>,
     pub rubber: Option<([f32; 3], [f32; 3])>,
     pub probes: Vec<PadRef>,
+    /// Move gizmo: centre, arrow length (mm), highlighted axis.
+    pub gizmo: Option<([f32; 3], f32, Option<usize>)>,
 }
 
 struct Locs {
@@ -163,6 +165,8 @@ pub struct Scene {
     transparent: Vec<Item>,
     glows: Vec<([f32; 3], f32, [u8; 3])>,
     lines: Vec<([f32; 3], [f32; 3], Color)>,
+    /// Cones / cylinders drawn on top of everything (gizmo): from, to, radii, colour.
+    overlay: Vec<([f32; 3], [f32; 3], f32, f32, Color)>,
     /// Motion of the flying board being drawn (live pose × inverse of its design pose),
     /// applied to everything queued while it is set.
     delta: Option<Mat4>,
@@ -283,6 +287,7 @@ impl Scene {
                 transparent: Vec::new(),
                 glows: Vec::new(),
                 lines: Vec::new(),
+                overlay: Vec::new(),
                 delta: None,
                 outdoor: false,
             }
@@ -763,6 +768,7 @@ impl Scene {
         self.transparent.clear();
         self.glows.clear();
         self.lines.clear();
+        self.overlay.clear();
         // Desk.
         let mut desk = Pbr::solid([255, 255, 255], 0.0, 0.85);
         desk.tex = TexRef::Albedo(self.desk_tex);
@@ -786,7 +792,7 @@ impl Scene {
             .collect();
         for b in &project.boards {
             self.delta = deltas.get(&b.id).copied();
-            self.draw_board(b, hl.selected_board == Some(b.id));
+            self.draw_board(b, hl.selected_boards.contains(&b.id));
         }
         self.delta = None;
         // Copper traces (under the solder mask: lighter mask colour).
@@ -872,6 +878,20 @@ impl Scene {
             } else {
                 self.wire(a, b, pbr, ends, wire_radius(w.awg));
             }
+        }
+        if let Some((c, len, hot)) = hl.gizmo {
+            let cols = [rgba(235, 70, 70, 255), rgba(80, 210, 90, 255), rgba(70, 130, 245, 255)];
+            for axis in 0..3 {
+                let mut dir = [0.0; 3];
+                dir[axis] = 1.0;
+                let col = if hot == Some(axis) { rgba(255, 230, 90, 255) } else { cols[axis] };
+                let r = len * 0.035;
+                let shaft_end = add3(c, scale3(dir, len * 0.78));
+                let tip = add3(c, scale3(dir, len));
+                self.overlay.push((c, shaft_end, r, r, col));
+                self.overlay.push((shaft_end, tip, r * 3.0, 0.0, col));
+            }
+            self.overlay.push((add3(c, [0.0, 0.0, -len * 0.04]), add3(c, [0.0, 0.0, len * 0.04]), len * 0.08, len * 0.08, rgba(230, 230, 230, 255)));
         }
         if let Some((a, b)) = hl.rubber {
             self.wire(a, b, Pbr::solid([46, 214, 194], 0.0, 0.3).glow([0.05, 0.4, 0.35]).alpha(0.8), [false, false], WIRE_RADIUS);
@@ -1108,6 +1128,16 @@ impl Scene {
             }
             ffi::rlEnableDepthMask();
             ffi::EndBlendMode();
+            // Gizmo on top of the scene.
+            if !self.overlay.is_empty() {
+                ffi::rlDrawRenderBatchActive();
+                ffi::rlDisableDepthTest();
+                for (a, b, r0, r1, col) in &self.overlay {
+                    ffi::DrawCylinderEx(to_rl(*a), to_rl(*b), *r0, *r1, 16, *col);
+                }
+                ffi::rlDrawRenderBatchActive();
+                ffi::rlEnableDepthTest();
+            }
             ffi::EndMode3D();
             ffi::rlViewport(0, 0, ffi::GetRenderWidth(), ffi::GetRenderHeight());
         }

@@ -41,6 +41,15 @@ pub enum Selection {
     Board(Id),
     Wire(usize),
     Trace(usize),
+    /// Several parts and boards (`App::group`).
+    Group,
+}
+
+/// Member of a multi-selection.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GroupItem {
+    Part(Id),
+    Board(Id),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -48,6 +57,10 @@ enum Drag {
     None,
     Part { id: Id, offset: [f32; 2], start: V2, moved: bool },
     Board { id: Id, offset: [f32; 2], start: V2, moved: bool },
+    /// Rubber-band selection from `start` (screen).
+    Box { start: V2 },
+    /// Moving the selection along a gizmo axis (0 = X, 1 = Y, 2 = Z).
+    Gizmo { axis: usize, start: V2, moved: bool },
 }
 
 /// What is under the mouse in the 3D view.
@@ -100,8 +113,12 @@ pub struct App {
     pub scene: Scene,
     pub tool: Tool,
     pub sel: Selection,
+    /// Members of a `Selection::Group`.
+    pub group: Vec<GroupItem>,
     pub ghost_rot: f32,
     drag: Drag,
+    /// Positions of the selection when a gizmo drag started.
+    gizmo_orig: Vec<(GroupItem, [f32; 3])>,
     pub pending_pad: Option<PadRef>,
     pub probes: Vec<PadRef>,
     pressed: Option<Id>,
@@ -293,6 +310,8 @@ impl App {
             sel: Selection::None,
             ghost_rot: 0.0,
             drag: Drag::None,
+            group: Vec::new(),
+            gizmo_orig: Vec::new(),
             pending_pad: None,
             probes: Vec::new(),
             pressed: None,
@@ -435,6 +454,14 @@ impl App {
             Selection::Board(id) => self.project.board(id).is_some(),
             Selection::Wire(i) => i < self.project.wires.len(),
             Selection::Trace(i) => i < self.project.traces.len(),
+            Selection::Group => {
+                let pr = &self.project;
+                self.group.retain(|g| match g {
+                    GroupItem::Part(id) => pr.part(*id).is_some(),
+                    GroupItem::Board(id) => pr.board(*id).is_some(),
+                });
+                !self.group.is_empty()
+            }
         };
         if !ok {
             self.sel = Selection::None;
@@ -565,6 +592,15 @@ impl App {
                 self.checkpoint();
                 self.project.traces.remove(i);
             }
+            Selection::Group => {
+                self.checkpoint();
+                for g in std::mem::take(&mut self.group) {
+                    match g {
+                        GroupItem::Part(id) => self.project.remove_part(id),
+                        GroupItem::Board(id) => self.project.remove_board(id),
+                    }
+                }
+            }
         }
         self.sel = Selection::None;
         self.validate_selection();
@@ -599,13 +635,183 @@ impl App {
                         b.rotation_deg = (b.rotation_deg + deg).rem_euclid(360.0);
                     }
                 }
+                Selection::Group => self.rotate_group(deg),
                 _ => {}
             },
         }
     }
 
+    /// Members of the current selection that can be moved (parts and boards).
+    pub fn selection_items(&self) -> Vec<GroupItem> {
+        match self.sel {
+            Selection::Part(id) => vec![GroupItem::Part(id)],
+            Selection::Board(id) => vec![GroupItem::Board(id)],
+            Selection::Group => self.group.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// World position of a selection member (part origin, board bottom centre).
+    fn item_pos(&self, g: GroupItem) -> Option<[f32; 3]> {
+        match g {
+            GroupItem::Part(id) => self.project.part(id).map(|p| self.project.part_frame(p).0),
+            GroupItem::Board(id) => self.project.board(id).map(|b| b.position),
+        }
+    }
+
+    /// Members that move by themselves (a part on a board of the selection rides on it).
+    fn movers(&self) -> Vec<GroupItem> {
+        let items = self.selection_items();
+        let boards: Vec<Id> = items.iter().filter_map(|g| if let GroupItem::Board(b) = g { Some(*b) } else { None }).collect();
+        items
+            .into_iter()
+            .filter(|g| match g {
+                GroupItem::Part(id) => !self.project.part(*id).and_then(|p| p.placement.board).is_some_and(|b| boards.contains(&b)),
+                GroupItem::Board(_) => true,
+            })
+            .collect()
+    }
+
+    /// Centre of the selection (for the gizmo and group rotation).
+    pub fn selection_center(&self) -> Option<[f32; 3]> {
+        let items = self.selection_items();
+        let pts: Vec<[f32; 3]> = items.iter().filter_map(|g| self.item_pos(*g)).collect();
+        if pts.is_empty() {
+            return None;
+        }
+        let n = pts.len() as f32;
+        let mut c = [0.0; 3];
+        for p in &pts {
+            for k in 0..3 {
+                c[k] += p[k] / n;
+            }
+        }
+        Some(c)
+    }
+
+    /// Set a member's world position (parts on a board stay on it, in its plane).
+    fn set_item_pos(&mut self, g: GroupItem, w: [f32; 3]) {
+        match g {
+            GroupItem::Board(id) => {
+                if let Some(b) = self.project.board_mut(id) {
+                    b.position = [w[0], w[1], w[2].max(0.0)];
+                }
+            }
+            GroupItem::Part(id) => {
+                let Some(part) = self.project.part(id) else { return };
+                match part.placement.board.and_then(|b| self.project.board(b)).cloned() {
+                    Some(b) => {
+                        let l = b.to_local(w);
+                        if let Some(p) = self.project.part_mut(id) {
+                            p.placement.pos[0] = l[0];
+                            p.placement.pos[1] = l[1];
+                        }
+                    }
+                    None => {
+                        if let Some(p) = self.project.part_mut(id) {
+                            p.placement.pos = [w[0], w[1], w[2].max(0.0)];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn rotate_group(&mut self, deg: f32) {
+        let Some(c) = self.selection_center() else { return };
+        self.checkpoint();
+        let (s, co) = deg.to_radians().sin_cos();
+        for g in self.movers() {
+            let Some(p) = self.item_pos(g) else { continue };
+            let (dx, dy) = (p[0] - c[0], p[1] - c[1]);
+            let np = [c[0] + dx * co - dy * s, c[1] + dx * s + dy * co, p[2]];
+            self.set_item_pos(g, np);
+            match g {
+                GroupItem::Board(id) => {
+                    if let Some(b) = self.project.board_mut(id) {
+                        b.rotation_deg = (b.rotation_deg + deg).rem_euclid(360.0);
+                    }
+                }
+                GroupItem::Part(id) => {
+                    if let Some(p) = self.project.part_mut(id) {
+                        p.placement.rotation_deg = (p.placement.rotation_deg + deg).rem_euclid(360.0);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Add or remove a part / board from the selection (Shift+click).
+    fn toggle_in_selection(&mut self, g: GroupItem) {
+        let mut items = self.selection_items();
+        if let Some(i) = items.iter().position(|x| *x == g) {
+            items.remove(i);
+        } else {
+            items.push(g);
+        }
+        self.set_selection_items(items);
+    }
+
+    pub fn set_selection_items(&mut self, items: Vec<GroupItem>) {
+        match items.len() {
+            0 => self.sel = Selection::None,
+            1 => {
+                self.sel = match items[0] {
+                    GroupItem::Part(id) => Selection::Part(id),
+                    GroupItem::Board(id) => Selection::Board(id),
+                }
+            }
+            _ => {
+                self.group = items;
+                self.sel = Selection::Group;
+            }
+        }
+    }
+
+    /// Gizmo arrows: centre and length (mm), sized to stay readable on screen.
+    pub fn gizmo(&self) -> Option<([f32; 3], f32)> {
+        if self.tool != Tool::Select || self.flying {
+            return None;
+        }
+        let c = self.selection_center()?;
+        let lift = [c[0], c[1], c[2] + 4.0];
+        let d = len3(sub3(lift, self.cam.pos));
+        Some((lift, (d * 0.11).clamp(6.0, 400.0)))
+    }
+
+    /// Axis of the gizmo arrow under the mouse.
+    pub fn gizmo_hover(&self) -> Option<usize> {
+        let (c, len) = self.gizmo()?;
+        let m = unsafe { ffi::GetMousePosition() };
+        let c2 = self.cam.world_to_screen(c)?;
+        let mut best = None;
+        for axis in 0..3 {
+            let mut e = c;
+            e[axis] += len;
+            let Some(e2) = self.cam.world_to_screen(e) else { continue };
+            let (dx, dy) = (e2[0] - c2[0], e2[1] - c2[1]);
+            let l2 = dx * dx + dy * dy;
+            if l2 < 4.0 {
+                continue;
+            }
+            let t = (((m.x - c2[0]) * dx + (m.y - c2[1]) * dy) / l2).clamp(0.0, 1.0);
+            let (px, py) = (c2[0] + dx * t, c2[1] + dy * t);
+            let d = (m.x - px).hypot(m.y - py);
+            if t > 0.15 && d < 9.0 && best.map_or(true, |(_, bd)| d < bd) {
+                best = Some((axis, d));
+            }
+        }
+        best.map(|b| b.0)
+    }
+
     /// Fly the camera to show the selection (or everything).
     pub fn frame_selection(&mut self) {
+        if self.sel == Selection::Group {
+            if let Some(c) = self.selection_center() {
+                self.cam.frame(c, 160.0);
+            }
+            return;
+        }
         let target = match self.sel {
             Selection::Part(id) => self.project.part(id).map(|p| (self.project.part_frame(p).0, 70.0)),
             Selection::Board(id) => self.project.board(id).map(|b| (b.to_world([0.0; 3]), b.size[0].max(b.size[1]) * 1.6 + 30.0)),
@@ -861,7 +1067,7 @@ impl App {
             }
             self.finish_drag();
         }
-        if let Drag::Part { .. } | Drag::Board { .. } = self.drag {
+        if let Drag::Part { .. } | Drag::Board { .. } | Drag::Gizmo { .. } = self.drag {
             self.update_drag();
         }
         self.sync_sim();
@@ -983,6 +1189,22 @@ impl App {
                     return;
                 }
                 let alt = unsafe { ffi::IsKeyDown(ffi::KeyboardKey::KEY_LEFT_ALT as i32) };
+                let shift = unsafe { ffi::IsKeyDown(ffi::KeyboardKey::KEY_LEFT_SHIFT as i32) || ffi::IsKeyDown(ffi::KeyboardKey::KEY_RIGHT_SHIFT as i32) };
+                if let Some(axis) = self.gizmo_hover() {
+                    self.gizmo_orig = self.movers().into_iter().filter_map(|g| self.item_pos(g).map(|p| (g, p))).collect();
+                    self.drag = Drag::Gizmo { axis, start: mouse, moved: false };
+                    return;
+                }
+                if shift {
+                    if let Some(id) = self.hover.part {
+                        self.toggle_in_selection(GroupItem::Part(id));
+                    } else if let Some((bid, _)) = self.hover.board {
+                        self.toggle_in_selection(GroupItem::Board(bid));
+                    } else {
+                        self.drag = Drag::Box { start: mouse };
+                    }
+                    return;
+                }
                 if let Some(id) = self.hover.part {
                     self.sel = Selection::Part(id);
                     // Running: buttons and switches respond to clicks (Alt forces a move).
@@ -1006,6 +1228,7 @@ impl App {
                     }
                 } else {
                     self.sel = Selection::None;
+                    self.drag = Drag::Box { start: mouse };
                 }
             }
             Tool::Wire | Tool::Trace => {
@@ -1126,16 +1349,91 @@ impl App {
                     b.position[1] = np[1];
                 }
             }
-            Drag::None => {}
+            Drag::Gizmo { axis, start, moved } => {
+                if !moved {
+                    if (mouse.x - start.x).abs() + (mouse.y - start.y).abs() < 3.0 {
+                        return;
+                    }
+                    self.checkpoint();
+                    self.drag = Drag::Gizmo { axis, start, moved: true };
+                }
+                let Some((c, len)) = self.gizmo() else { return };
+                // Pixels per millimetre along the axis on screen.
+                let mut e = c;
+                e[axis] += len;
+                let (Some(c2), Some(e2)) = (self.cam.world_to_screen(c), self.cam.world_to_screen(e)) else { return };
+                let (dx, dy) = (e2[0] - c2[0], e2[1] - c2[1]);
+                let lpx = (dx * dx + dy * dy).sqrt();
+                if lpx < 2.0 {
+                    return;
+                }
+                let along = ((mouse.x - start.x) * dx + (mouse.y - start.y) * dy) / lpx;
+                let mut mm = along / lpx * len;
+                let alt = unsafe { ffi::IsKeyDown(ffi::KeyboardKey::KEY_LEFT_ALT as i32) };
+                if self.snap_grid && !alt {
+                    let step = if axis == 2 { 0.5 } else { 1.27 };
+                    mm = (mm / step).round() * step;
+                }
+                for (g, p) in self.gizmo_orig.clone() {
+                    let mut w = p;
+                    w[axis] += mm;
+                    self.set_item_pos(g, w);
+                }
+            }
+            Drag::Box { .. } | Drag::None => {}
         }
     }
 
     fn finish_drag(&mut self) {
+        if let Drag::Box { start } = self.drag {
+            let m = unsafe { ffi::GetMousePosition() };
+            let (x0, x1) = (start.x.min(m.x), start.x.max(m.x));
+            let (y0, y1) = (start.y.min(m.y), start.y.max(m.y));
+            if x1 - x0 > 4.0 && y1 - y0 > 4.0 {
+                let inside = |p: Option<[f32; 2]>| p.is_some_and(|q| q[0] >= x0 && q[0] <= x1 && q[1] >= y0 && q[1] <= y1);
+                let mut items = Vec::new();
+                for b in &self.project.boards {
+                    if inside(self.cam.world_to_screen(b.to_world([0.0; 3]))) {
+                        items.push(GroupItem::Board(b.id));
+                    }
+                }
+                for p in &self.project.parts {
+                    if p.def == "breadboard" {
+                        continue;
+                    }
+                    if inside(self.cam.world_to_screen(self.project.part_frame(p).0)) {
+                        items.push(GroupItem::Part(p.id));
+                    }
+                }
+                let shift = unsafe { ffi::IsKeyDown(ffi::KeyboardKey::KEY_LEFT_SHIFT as i32) };
+                if shift {
+                    let mut cur = self.selection_items();
+                    for g in items {
+                        if !cur.contains(&g) {
+                            cur.push(g);
+                        }
+                    }
+                    items = cur;
+                }
+                self.set_selection_items(items);
+            }
+        }
         self.drag = Drag::None;
     }
 
+    /// Rubber band being dragged (screen corners), for the overlay.
+    pub fn box_select(&self) -> Option<([f32; 2], [f32; 2])> {
+        match self.drag {
+            Drag::Box { start } => {
+                let m = unsafe { ffi::GetMousePosition() };
+                Some(([start.x, start.y], [m.x, m.y]))
+            }
+            _ => None,
+        }
+    }
+
     pub fn is_dragging(&self) -> bool {
-        matches!(self.drag, Drag::Part { moved: true, .. } | Drag::Board { moved: true, .. })
+        matches!(self.drag, Drag::Part { moved: true, .. } | Drag::Board { moved: true, .. } | Drag::Gizmo { moved: true, .. })
     }
 
     // ----------------------------------------------------------------- rendering
@@ -1144,10 +1442,25 @@ impl App {
         let mut hl = Highlights::default();
         match self.sel {
             Selection::Part(id) => hl.selected_parts.push(id),
-            Selection::Board(id) => hl.selected_board = Some(id),
+            Selection::Board(id) => hl.selected_boards.push(id),
             Selection::Wire(i) => hl.selected_wire = Some(i),
             Selection::Trace(i) => hl.selected_trace = Some(i),
+            Selection::Group => {
+                for g in &self.group {
+                    match g {
+                        GroupItem::Part(id) => hl.selected_parts.push(*id),
+                        GroupItem::Board(id) => hl.selected_boards.push(*id),
+                    }
+                }
+            }
             Selection::None => {}
+        }
+        if let Some((c, len)) = self.gizmo() {
+            let hot = match self.drag {
+                Drag::Gizmo { axis, .. } => Some(axis),
+                _ => self.gizmo_hover(),
+            };
+            hl.gizmo = Some((c, len, hot));
         }
         hl.hover_part = self.hover.part;
         hl.hover_pad = self.hover.pad.as_ref().map(|p| p.0.clone());

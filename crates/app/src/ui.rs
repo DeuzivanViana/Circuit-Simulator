@@ -180,6 +180,12 @@ pub fn draw(ui: &Ui, fonts: &UiFonts, st: &mut UiState, app: &mut App) {
         st.buffers_for = Some(app.sel);
     }
     toolbar(ui, fonts, app, menu_h);
+    if let Some((a, b)) = app.box_select() {
+        let dl = ui.get_foreground_draw_list();
+        let (lo, hi) = ([a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]);
+        dl.add_rect(lo, hi, [ACCENT[0], ACCENT[1], ACCENT[2], 0.12]).filled(true).build();
+        dl.add_rect(lo, hi, ACCENT).thickness(1.0).build();
+    }
     if app.flying {
         flight_hud(ui, fonts, app);
     }
@@ -613,8 +619,26 @@ fn properties(ui: &Ui, fonts: &UiFonts, st: &mut UiState, app: &mut App) {
         Selection::Board(id) => board_props(ui, fonts, app, id),
         Selection::Wire(i) => wire_props(ui, fonts, app, i),
         Selection::Trace(i) => trace_props(ui, fonts, app, i),
+        Selection::Group => group_props(ui, fonts, app),
     });
     st.show_props = open;
+}
+
+fn group_props(ui: &Ui, fonts: &UiFonts, app: &mut App) {
+    let n = app.group.len();
+    let boards = app.group.iter().filter(|g| matches!(g, crate::app::GroupItem::Board(_))).count();
+    heading(ui, fonts, &format!("{n} items selected"));
+    ui.text_colored(DIM, format!("{} parts · {} boards", n - boards, boards));
+    ui.text_wrapped("Drag the arrows (red X, green Y, blue Z) to move them together. Shift+click adds or removes an item, drag on empty space for a box selection.");
+    ui.spacing();
+    if ui.button("Rotate 90°") {
+        app.rotate_selection(90.0);
+    }
+    ui.same_line();
+    let _c = ui.push_style_color(StyleColor::Text, DANGER);
+    if ui.button("Delete all") {
+        app.delete_selection();
+    }
 }
 
 fn heading(ui: &Ui, fonts: &UiFonts, text: &str) {

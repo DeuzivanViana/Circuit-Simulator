@@ -166,6 +166,18 @@ impl FlyCam {
         self.viewport[2].max(1.0) / self.viewport[3].max(1.0)
     }
 
+    /// Screen position (window pixels) of a world point, None behind the camera.
+    pub fn world_to_screen(&self, p: [f32; 3]) -> Option<[f32; 2]> {
+        let f = self.forward();
+        let d = sub3(p, self.pos);
+        if d[0] * f[0] + d[1] * f[1] + d[2] * f[2] <= 0.1 {
+            return None;
+        }
+        let [x, y, w, h] = self.viewport;
+        let s = unsafe { ffi::GetWorldToScreenEx(to_rl(p), self.camera(), w.max(1.0) as i32, h.max(1.0) as i32) };
+        Some([s.x + x, s.y + y])
+    }
+
     /// World-space picking ray under the mouse: (origin, direction).
     pub fn mouse_ray(&self) -> ([f32; 3], [f32; 3]) {
         unsafe {
