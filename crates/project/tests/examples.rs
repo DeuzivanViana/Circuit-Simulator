@@ -373,3 +373,51 @@ fn gear_train_turns_at_one_twelfth() {
     let d = ((got - phase) - want + 3.0 * std::f32::consts::PI).rem_euclid(2.0 * std::f32::consts::PI) - std::f32::consts::PI;
     assert!(d.abs() < 0.05, "output {got} phase {phase} want {want}");
 }
+
+#[test]
+fn prop_timer_arms_and_defuses() {
+    let (p, mut rt) = load("prop_timer");
+    let id = |def: &str| p.parts.iter().find(|x| x.def == def).unwrap().id;
+    let (lcd, kp, bz) = (id("lcd1602_i2c"), id("keypad_4x3"), id("buzzer"));
+    let u = p.parts.iter().find(|x| x.def == "atmega328p").unwrap().id;
+    let wall = run(&mut rt, 0.4);
+    let text = rt.lcd_text(lcd).unwrap();
+    println!("prop timer: wall {wall:.2}s for 0.4 s: {text:?}");
+    assert_eq!(text[0].trim(), "TOY PROP TIMER", "{text:?} serial {}", rt.serial_log(u));
+    assert!(text[1].starts_with("Code:"), "{text:?}");
+    let mut beeped = false;
+    let mut type_keys = |rt: &mut SimRuntime, keys: &[usize]| {
+        for &k in keys {
+            rt.set_key(kp, k, true);
+            for _ in 0..6 {
+                run(rt, 0.01);
+                let s = rt.snapshot(0, true, 1.0);
+                beeped |= s.parts[&bz].actuated;
+            }
+            rt.set_key(kp, k, false);
+            run(rt, 0.06);
+        }
+    };
+    // Code 7355 then #.
+    type_keys(&mut rt, &[6, 2, 4, 4, 11]);
+    let text = rt.lcd_text(lcd).unwrap();
+    assert!(text[0].starts_with("ARMED"), "{text:?} serial {}", rt.serial_log(u));
+    assert!(rt.serial_log(u).contains("ARMED code=7355"));
+    run(&mut rt, 1.0);
+    let t1 = rt.lcd_text(lcd).unwrap();
+    assert!(t1[0] != text[0], "countdown runs: {t1:?}");
+    // Wrong code first, then the right one.
+    type_keys(&mut rt, &[0, 1, 2, 3, 11]);
+    assert!(rt.serial_log(u).contains("wrong code"));
+    run(&mut rt, 0.9);
+    type_keys(&mut rt, &[6, 2, 4, 4, 11]);
+    let text = rt.lcd_text(lcd).unwrap();
+    assert_eq!(text[0].trim(), "DEFUSED", "{text:?}");
+    assert!(text[1].starts_with("Time left 3"), "{text:?}");
+    assert!(beeped, "key clicks drive the buzzer");
+    let s = rt.snapshot(0, true, 1.0);
+    let green = p.parts.iter().find(|x| x.def == "led" && x.params.get("color").map(|c| c.as_str() == "Green").unwrap_or(false) && x.placement.board.is_some_and(|b| p.board(b).unwrap().is_breadboard())).unwrap().id;
+    assert!(s.parts[&green].glow > 0.3, "green LED on");
+    assert!(readout(&s, lcd, "Backlight") == "on");
+}
+

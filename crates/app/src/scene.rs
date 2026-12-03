@@ -367,7 +367,9 @@ impl Scene {
                 let c = if y < frame.split_row { frame.color_top } else { frame.color };
                 let on = *p != 0 && frame.lit;
                 let o = i * 4;
-                if on {
+                if let Some(pal) = &frame.palette {
+                    px[o..o + 3].copy_from_slice(&pal[(*p as usize).min(2)]);
+                } else if on {
                     px[o] = (f32::from(c[0]) * k) as u8;
                     px[o + 1] = (f32::from(c[1]) * k) as u8;
                     px[o + 2] = (f32::from(c[2]) * k) as u8;
@@ -581,7 +583,7 @@ impl Scene {
                         let tex = self.oled_texture(part.id, frame_px);
                         let m = f.mul(&Mat4::translate([p.center[0], p.center[1], p.center[2] + p.size[2] * 0.5 + 0.01]))// The glass is mounted with SEG0 / COM0 in the corner opposite the header,
                         // which is why firmware sends segment remap + COM reverse (0xA1 0xC8).
-                        .mul(&Mat4::rot_z(std::f32::consts::PI))
+                        .mul(&Mat4::rot_z(if frame_px.flip { std::f32::consts::PI } else { 0.0 }))
                         .mul(&Mat4::scale([p.size[0], p.size[1], 1.0]));
                         let mut sp = Pbr::solid([255, 255, 255], 0.0, 0.1);
                         sp.tex = TexRef::Unlit(tex);

@@ -53,5 +53,6 @@ build nano_servo_esc  atmega328p 16000000L standard ARDUINO_AVR_NANO 0
 build rf_tx           atmega328p 16000000L standard ARDUINO_AVR_NANO 0
 build rf_rx           atmega328p 16000000L standard ARDUINO_AVR_NANO 1
 build quad_fc         atmega328p 16000000L standard ARDUINO_AVR_NANO 1
+build bomb_prop       atmega328p 16000000L standard ARDUINO_AVR_NANO 1
 build digispark_oled  attiny85   16500000L gemma    ARDUINO_AVR_DIGISPARK 0
 echo "Firmware written to $OUT"

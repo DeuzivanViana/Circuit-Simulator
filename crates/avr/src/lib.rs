@@ -12,9 +12,11 @@
 //! * ATtiny85: GPIO B, Timer0 (with PWM), Timer1 (basic), ADC, EEPROM, interrupts.
 //! * I²C bus with software (bit-banged) decoding on any pin pair and a hardware TWI path.
 //! * SSD1306 OLED controller model.
+//! * HD44780 16×2 character LCD behind a PCF8574 I²C backpack.
 
 pub mod cpu;
 pub mod decode;
+pub mod hd44780;
 pub mod hex;
 pub mod i2c;
 pub mod mcu;
@@ -22,6 +24,7 @@ pub mod mpu6050;
 pub mod peripherals;
 pub mod ssd1306;
 
+pub use hd44780::{Lcd1602, Lcd1602Handle, SharedLcd1602};
 pub use i2c::{I2cSlave, Ssd1306Handle};
 pub use mpu6050::{Mpu6050, Mpu6050Handle};
 pub use mcu::{Mcu, McuKind, PinDrive, PinId, StopReason};

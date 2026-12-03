@@ -25,6 +25,8 @@ pub enum Command {
     SetSpeed(f64),
     SetParam { part: Id, key: String, value: ParamValue },
     Press { part: Id, pressed: bool },
+    /// Matrix keypad key (row-major index).
+    PressKey { part: Id, key: usize, pressed: bool },
     /// RC transmitter sticks (keyboard / gamepad).
     Sticks(crate::radio::Sticks),
     Serial { part: Id, bytes: Vec<u8> },
@@ -194,6 +196,11 @@ fn worker_loop(rx: Receiver<Command>, latest: Arc<Mutex<Arc<Snapshot>>>, lib: Ar
                 Command::Press { part, pressed } => {
                     if let Some(r) = rt.as_mut() {
                         r.set_pressed(part, pressed);
+                    }
+                }
+                Command::PressKey { part, key, pressed } => {
+                    if let Some(r) = rt.as_mut() {
+                        r.set_key(part, key, pressed);
                     }
                 }
                 Command::Serial { part, bytes } => {

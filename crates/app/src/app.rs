@@ -122,6 +122,10 @@ pub struct App {
     pub pending_pad: Option<PadRef>,
     pub probes: Vec<PadRef>,
     pressed: Option<Id>,
+    /// Keypad key held with the mouse.
+    pressed_key: Option<(Id, usize)>,
+    /// Keypad keys held from the computer keyboard: key index -> (part, press time).
+    typed_keys: std::collections::HashMap<usize, (Id, f64)>,
     pub wire_color: [u8; 3],
     pub trace_width: f32,
     pub toasts: Vec<Toast>,
@@ -315,6 +319,8 @@ impl App {
             pending_pad: None,
             probes: Vec::new(),
             pressed: None,
+            pressed_key: None,
+            typed_keys: std::collections::HashMap::new(),
             wire_color: WIRE_COLORS[0].0,
             trace_width: 0.6,
             toasts: Vec::new(),
@@ -1133,10 +1139,24 @@ impl App {
         if mouse_free && !self.cam.is_looking() {
             self.mouse_tools();
         }
+        // Keyboard-typed keypad keys stay closed at least 120 ms (the firmware debounces).
+        if !self.typed_keys.is_empty() {
+            let any_down = unsafe { (32..349).any(|k| ffi::IsKeyDown(k)) };
+            let t = now();
+            let done: Vec<usize> = self.typed_keys.iter().filter(|(_, (_, at))| t - at > 0.12 && !any_down).map(|(k, _)| *k).collect();
+            for k in done {
+                if let Some((id, _)) = self.typed_keys.remove(&k) {
+                    self.worker.send(Command::PressKey { part: id, key: k, pressed: false });
+                }
+            }
+        }
         // Release a momentary button even if the mouse left the view.
         if unsafe { ffi::IsMouseButtonReleased(0) } {
             if let Some(id) = self.pressed.take() {
                 self.worker.send(Command::Press { part: id, pressed: false });
+            }
+            if let Some((id, key)) = self.pressed_key.take() {
+                self.worker.send(Command::PressKey { part: id, key, pressed: false });
             }
             self.finish_drag();
         }
@@ -1181,6 +1201,43 @@ impl App {
         use ffi::KeyboardKey as K;
         let ctrl = down(K::KEY_LEFT_CONTROL) || down(K::KEY_RIGHT_CONTROL);
         let shift = down(K::KEY_LEFT_SHIFT) || down(K::KEY_RIGHT_SHIFT);
+        // A selected keypad takes the digits, * (Backspace, Shift+8, numpad *) and
+        // # (Enter, Shift+3, numpad Enter) while the bench runs.
+        if self.running && !ctrl {
+            if let Selection::Part(id) = self.sel {
+                let is_keypad = self.project.part(id).and_then(|p| self.lib.get(&p.def)).is_some_and(|d| d.interaction == Interaction::Keypad);
+                if is_keypad {
+                    let digits = [K::KEY_ZERO, K::KEY_ONE, K::KEY_TWO, K::KEY_THREE, K::KEY_FOUR, K::KEY_FIVE, K::KEY_SIX, K::KEY_SEVEN, K::KEY_EIGHT, K::KEY_NINE];
+                    let pad = [K::KEY_KP_0, K::KEY_KP_1, K::KEY_KP_2, K::KEY_KP_3, K::KEY_KP_4, K::KEY_KP_5, K::KEY_KP_6, K::KEY_KP_7, K::KEY_KP_8, K::KEY_KP_9];
+                    let mut hits = Vec::new();
+                    for d in 0..10 {
+                        if pressed(digits[d]) || pressed(pad[d]) {
+                            let idx = if d == 0 { 10 } else { d - 1 };
+                            hits.push(match (shift, d) {
+                                (true, 8) => 9,
+                                (true, 3) => 11,
+                                _ => idx,
+                            });
+                        }
+                    }
+                    if pressed(K::KEY_BACKSPACE) || pressed(K::KEY_KP_MULTIPLY) {
+                        hits.push(9);
+                    }
+                    if pressed(K::KEY_ENTER) || pressed(K::KEY_KP_ENTER) {
+                        hits.push(11);
+                    }
+                    for k in hits {
+                        if !self.typed_keys.contains_key(&k) {
+                            self.worker.send(Command::PressKey { part: id, key: k, pressed: true });
+                        }
+                        self.typed_keys.insert(k, (id, now()));
+                    }
+                    if !pressed(K::KEY_ESCAPE) && !pressed(K::KEY_DELETE) {
+                        return;
+                    }
+                }
+            }
+        }
         if ctrl {
             if pressed(K::KEY_Z) {
                 if shift {
@@ -1356,6 +1413,11 @@ impl App {
         }
     }
 
+    /// Any buzzer on the running bench is energised.
+    pub fn buzzing(&self) -> bool {
+        self.running && self.snap.running && self.project.parts.iter().any(|p| p.def == "buzzer" && self.snap.parts.get(&p.id).is_some_and(|s| s.actuated && s.damaged.is_none()))
+    }
+
     /// Click interaction on a running bench. Returns true if the part reacted.
     fn interact(&mut self, id: Id) -> bool {
         let Some(part) = self.project.part(id) else { return false };
@@ -1364,6 +1426,17 @@ impl App {
             Interaction::Momentary => {
                 self.worker.send(Command::Press { part: id, pressed: true });
                 self.pressed = Some(id);
+                true
+            }
+            Interaction::Keypad => {
+                let (origin, rot) = self.project.part_frame(part);
+                let (o, d) = self.cam.mouse_ray();
+                let Some(hit) = ray_plane_z(o, d, origin[2] + 1.3) else { return false };
+                let (s, c) = (-rot.to_radians()).sin_cos();
+                let (dx, dy) = (hit[0] - origin[0], hit[1] - origin[1]);
+                let Some(key) = cs_library::parts::keypad_key_at([dx * c - dy * s, dx * s + dy * c]) else { return false };
+                self.worker.send(Command::PressKey { part: id, key, pressed: true });
+                self.pressed_key = Some((id, key));
                 true
             }
             Interaction::Toggle => {

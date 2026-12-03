@@ -16,6 +16,7 @@ mod passive;
 mod power;
 mod semis;
 mod switches;
+pub use switches::{keypad_key_at, KEYPAD_KEYS};
 
 use crate::ComponentDef;
 

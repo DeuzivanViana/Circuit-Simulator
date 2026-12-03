@@ -107,6 +107,11 @@ pub struct DisplayFrame {
     pub color_top: [u8; 3],
     pub contrast: u8,
     pub version: u64,
+    /// Explicit colours indexed by the pixel value (character LCDs: gap, dot off, dot
+    /// on). None: monochrome OLED (0 / 1 with `color`).
+    pub palette: Option<[[u8; 3]; 3]>,
+    /// Glass mounted rotated by 180° (SSD1306 modules).
+    pub flip: bool,
 }
 
 /// Static information about a built simulation.
@@ -202,6 +207,15 @@ struct OledRt {
     powered: bool,
     color: [u8; 3],
     dual: bool,
+}
+
+struct LcdRt {
+    part: Id,
+    handle: cs_avr::Lcd1602Handle,
+    vcc: NodeId,
+    gnd: NodeId,
+    load: DeviceId,
+    powered: bool,
 }
 
 struct ImuRt {
@@ -308,8 +322,11 @@ pub struct SimRuntime {
     parts: Vec<netlist::PartModel>,
     mcus: Vec<McuRt>,
     oleds: Vec<OledRt>,
+    lcds: Vec<LcdRt>,
     leds: Vec<LedRt>,
     pressed: HashSet<Id>,
+    /// Keypad keys held (part, key index).
+    keys: HashSet<(Id, usize)>,
     mech: Option<Mechanics>,
     imus: Vec<ImuRt>,
     rf_tx: Vec<radio::RfTx>,
@@ -384,6 +401,7 @@ impl SimRuntime {
 
         let mut mcus = Vec::new();
         let mut oleds = Vec::new();
+        let mut lcds: Vec<LcdRt> = Vec::new();
         let mut leds = Vec::new();
         let mut mech: Option<Mechanics> = None;
         let mut mech_jobs: Vec<(Id, DeviceId, u8)> = Vec::new();
@@ -445,6 +463,10 @@ impl SimRuntime {
                         let c = pm.params.s("color");
                         oleds.push(OledRt { part: pm.part, handle, vcc: *vcc, gnd: *gnd, load: *load, powered: false, color: cs_library::parts::oled_color(if c == "Yellow/Blue" { "Blue" } else { c }), dual: c == "Yellow/Blue" });
                     }
+                    Binding::Lcd { vcc, gnd, address, load, .. } => {
+                        let handle: cs_avr::Lcd1602Handle = Arc::new(Mutex::new(cs_avr::Lcd1602::new(*address)));
+                        lcds.push(LcdRt { part: pm.part, handle, vcc: *vcc, gnd: *gnd, load: *load, powered: false });
+                    }
                     Binding::Led { device, color, nominal_current } => {
                         leds.push(LedRt { part: pm.part, device: *device, color: *color, nominal: *nominal_current, current: 0.0, charge: 0.0 });
                     }
@@ -480,6 +502,32 @@ impl SimRuntime {
                             m.mcu.add_bitbang_bus(sp, cp);
                         }
                         m.mcu.attach_i2c_slave(Box::new(SharedSsd1306(oled.handle.clone())));
+                        m.lazy[si] = true;
+                        m.lazy[ci] = true;
+                        attached = true;
+                        break;
+                    }
+                }
+                if !attached {
+                    warnings.push(format!("{}: SDA/SCL not connected to a microcontroller", pm.refdes));
+                }
+            }
+        }
+
+        for pm in &nl.parts {
+            for b in &pm.bindings {
+                let Binding::Lcd { sda, scl, .. } = b else { continue };
+                let Some(lcd) = lcds.iter().find(|o| o.part == pm.part) else { continue };
+                let mut attached = false;
+                for m in mcus.iter_mut() {
+                    let si = m.nodes.iter().position(|n| n == sda);
+                    let ci = m.nodes.iter().position(|n| n == scl);
+                    if let (Some(si), Some(ci)) = (si, ci) {
+                        let (sp, cp) = (m.pins[si], m.pins[ci]);
+                        if m.mcu.twi_pins() != Some((sp, cp)) {
+                            m.mcu.add_bitbang_bus(sp, cp);
+                        }
+                        m.mcu.attach_i2c_slave(Box::new(cs_avr::SharedLcd1602(lcd.handle.clone())));
                         m.lazy[si] = true;
                         m.lazy[ci] = true;
                         attached = true;
@@ -620,8 +668,10 @@ impl SimRuntime {
             parts: nl.parts,
             mcus,
             oleds,
+            lcds,
             leds,
             pressed: HashSet::new(),
+            keys: HashSet::new(),
             mech,
             imus,
             rf_tx,
@@ -695,8 +745,11 @@ impl SimRuntime {
                     let te = m.local_time();
                     let drives = m.mcu.drives();
                     let edge = m.pins.iter().enumerate().any(|(i, p)| !m.lazy[i] && to_engine(drives[*p as usize]) != m.applied[i]);
-                    if edge && te >= t + self.min_edge {
-                        t_next = t_next.min(te);
+                    // Stop at the edge so the firmware never reads pins that are stale
+                    // with respect to its own output; edges closer than `min_edge` to the
+                    // last solve are applied `min_edge` later (bounded solver work).
+                    if edge {
+                        t_next = t_next.min(te.max(t + self.min_edge));
                         break;
                     }
                 }
@@ -722,8 +775,10 @@ impl SimRuntime {
                 self.next_damage_check = t_next + 5e-4;
                 self.check_damage(dt);
             }
-            self.apply_drives(t_next);
-            let mut external = false;
+            // A pin that drives other parts just switched: settle the circuit for 2 µs so
+            // firmware reading it back right away (keypad scans, open-drain buses) sees the
+            // new level, as it would on real copper (ns, not one quantum later).
+            let mut external = self.apply_drives(t_next);
             if !self.rf_rx.is_empty() || !self.rf_tx.is_empty() {
                 external |= radio::update(&mut self.sim, &mut self.rf_tx, &mut self.rf_rx, t_next);
             }
@@ -828,6 +883,7 @@ impl SimRuntime {
             m.serial.push_str("\n[chip destroyed]\n");
         }
         self.oleds.retain(|o| o.part != part);
+        self.lcds.retain(|o| o.part != part);
         self.imus.retain(|o| o.part != part);
         self.rf_tx.retain(|o| o.part != part);
         self.rf_rx.retain(|o| o.part != part);
@@ -887,9 +943,18 @@ impl SimRuntime {
                 o.handle.lock().unwrap().set_powered(on);
             }
         }
+        for o in self.lcds.iter_mut() {
+            let v = sol.voltage(o.vcc) - sol.voltage(o.gnd);
+            let on = v > 2.7;
+            if on != o.powered {
+                o.powered = on;
+                o.handle.lock().unwrap().set_powered(on);
+            }
+        }
     }
 
-    fn apply_drives(&mut self, now: f64) {
+    fn apply_drives(&mut self, now: f64) -> bool {
+        let mut eager = false;
         let lazy_due = now >= self.next_lazy;
         if lazy_due {
             self.next_lazy = now + LAZY_PERIOD;
@@ -909,6 +974,7 @@ impl SimRuntime {
             if changes.is_empty() {
                 continue;
             }
+            eager |= changes.iter().any(|(i, _)| !self.mcus[k].lazy[*i]);
             let bank_id = self.mcus[k].bank;
             if let Some(bank) = self.sim.device_mut::<DigitalIoBank>(bank_id) {
                 for (i, d) in &changes {
@@ -919,6 +985,7 @@ impl SimRuntime {
                 self.mcus[k].applied[i] = d;
             }
         }
+        eager
     }
 
     fn accumulate(&mut self, h: f64) {
@@ -1053,6 +1120,31 @@ impl SimRuntime {
                 }
             }
         }
+    }
+
+    /// Matrix keypad: hold or release one key (index in row-major key order).
+    pub fn set_key(&mut self, part: Id, key: usize, pressed: bool) {
+        if pressed {
+            self.keys.insert((part, key));
+        } else {
+            self.keys.remove(&(part, key));
+        }
+        let Some(pm) = self.parts.iter().find(|p| p.part == part) else { return };
+        for b in pm.bindings.clone() {
+            if let Binding::Keypad { keys } = b {
+                if let Some(s) = keys.get(key).and_then(|d| self.sim.device_mut::<Switch>(*d)) {
+                    s.closed = pressed;
+                }
+            }
+        }
+    }
+
+    /// Text shown on a character LCD part (both lines).
+    pub fn lcd_text(&self, part: Id) -> Option<[String; 2]> {
+        self.lcds.iter().find(|o| o.part == part).map(|o| {
+            let d = o.handle.lock().unwrap();
+            [d.text(0), d.text(1)]
+        })
     }
 
     /// Bytes typed in the serial monitor for an MCU part.
@@ -1273,7 +1365,12 @@ impl SimRuntime {
                             st.readouts.push(("State".into(), if f.blown { "BLOWN".into() } else { "intact".into() }));
                         }
                     }
-                    Binding::Mcu { .. } | Binding::Oled { .. } | Binding::Led { .. } | Binding::RfTx { .. } | Binding::RfRx { .. } | Binding::RcReceiver { .. } | Binding::Imu { .. } => {}
+                    Binding::Keypad { keys } => {
+                        let held: Vec<&str> = (0..keys.len()).filter(|k| self.keys.contains(&(pm.part, *k))).map(|k| cs_library::parts::KEYPAD_KEYS[k]).collect();
+                        st.actuated = !held.is_empty();
+                        st.readouts.push(("Held".into(), if held.is_empty() { "none".into() } else { held.join(" ") }));
+                    }
+                    Binding::Mcu { .. } | Binding::Oled { .. } | Binding::Lcd { .. } | Binding::Led { .. } | Binding::RfTx { .. } | Binding::RfRx { .. } | Binding::RcReceiver { .. } | Binding::Imu { .. } => {}
                 }
             }
         }
@@ -1324,7 +1421,38 @@ impl SimRuntime {
                     color_top: cs_library::parts::oled_color("Yellow/Blue"),
                     contrast: d.contrast,
                     version: d.version,
+                    palette: None,
+                    flip: true,
                 },
+            );
+        }
+
+        let blink = (self.sim.time() / 0.4096) as u64 % 2 == 0;
+        for o in &self.lcds {
+            let d = o.handle.lock().unwrap();
+            let (w, h) = (16 * 6 - 1, 2 * 9 - 1);
+            let mut pixels = vec![0u8; w * h];
+            for row in 0..2 {
+                for col in 0..16 {
+                    for y in 0..8 {
+                        for x in 0..5 {
+                            pixels[(row * 9 + y) * w + col * 6 + x] = 1 + u8::from(d.dot(col, row, x, y, blink));
+                        }
+                    }
+                }
+            }
+            // Blue STN, negative mode: white dots on the lit blue backlight; with the
+            // backlight off the panel is almost unreadable, as on the real module.
+            let palette = if d.backlight() { [[22, 62, 205], [30, 76, 222], [232, 238, 255]] } else { [[6, 12, 34], [8, 15, 40], [36, 44, 70]] };
+            let st = snap.parts.entry(o.part).or_default();
+            st.readouts.push(("Line 1".into(), format!("\"{}\"", d.text(0))));
+            st.readouts.push(("Line 2".into(), format!("\"{}\"", d.text(1))));
+            st.readouts.push(("Controller".into(), if !o.powered { "unpowered".into() } else if !d.initialised { "not initialised".into() } else { format!("{}-bit, {} line(s), display {}", if d.eight_bit { 8 } else { 4 }, if d.two_lines { 2 } else { 1 }, if d.display_on { "on" } else { "off" }) }));
+            st.readouts.push(("Backlight".into(), if d.backlight() { "on".into() } else { "off".into() }));
+            st.readouts.push(("I²C bytes".into(), d.bytes_received.to_string()));
+            snap.displays.insert(
+                o.part,
+                DisplayFrame { width: w, height: h, lit: o.powered, pixels, color: [255, 255, 255], split_row: 0, color_top: [255, 255, 255], contrast: 255, version: d.version ^ (u64::from(blink) << 62), palette: Some(palette), flip: false },
             );
         }
 
@@ -1375,8 +1503,19 @@ impl SimRuntime {
         snap
     }
 
-    /// OLED supply current follows the number of lit pixels and the contrast setting.
+    /// OLED supply current follows the number of lit pixels and the contrast setting;
+    /// the LCD draws ~1.2 mA of logic plus ~22 mA for the LED backlight.
     fn update_oled_loads(&mut self) {
+        for o in &self.lcds {
+            let bl = o.handle.lock().unwrap().backlight();
+            let i = if !o.powered { 0.0 } else if bl { 23.2e-3 } else { 1.2e-3 };
+            let cur = self.sim.device::<SupplyLoad>(o.load).map_or(i, |l| l.current);
+            if (cur - i).abs() > 0.02 * i.max(1e-4) {
+                if let Some(l) = self.sim.device_mut_smooth::<SupplyLoad>(o.load) {
+                    l.current = i.max(1e-6);
+                }
+            }
+        }
         for o in &self.oleds {
             let (lit, count, contrast) = {
                 let d = o.handle.lock().unwrap();

@@ -171,7 +171,7 @@ pub fn defs() -> Vec<ComponentDef> {
             params: || {
                 vec![
                     ParamSpec::choice("package", "Package", &["DIP-28", "TQFP-32"], "DIP-28"),
-                    ParamSpec::choice("firmware", "Firmware (.hex)", &["(none)", "nano_blink.hex", "nano_oled_pot.hex", "nano_servo_esc.hex"], "(none)"),
+                    ParamSpec::choice("firmware", "Firmware (.hex)", &["(none)", "nano_blink.hex", "nano_oled_pot.hex", "nano_servo_esc.hex", "bomb_prop.hex"], "(none)"),
                 ]
             },
             footprint: |p| {

@@ -387,6 +387,12 @@ pub fn tqfp(labels: &[&str], body_size: f32, pitch: f32, marking: &str) -> Footp
 
 /// TO-92 (inline leads, 1.27 mm pitch). Labels for pins 1..3.
 pub fn to92(labels: [&str; 3], marking: &str) -> Footprint {
+    to92_pitch(labels, marking, 1.27)
+}
+
+/// TO-92 with its leads formed out to `pitch` (2.54 mm: the "formed leads" ammo-pack
+/// option that drops straight into a breadboard or 0.1" perfboard).
+pub fn to92_pitch(labels: [&str; 3], marking: &str, pitch: f32) -> Footprint {
     let lift = 3.0;
     let mut body = vec![
         Primitive::cylinder([0.0, 0.35, lift + 2.25], Axis::Z, 4.8, 4.5, Material::Epoxy),
@@ -394,11 +400,19 @@ pub fn to92(labels: [&str; 3], marking: &str) -> Footprint {
     ];
     let mut pads = Vec::new();
     for (i, l) in labels.iter().enumerate() {
-        let x = (i as f32 - 1.0) * 1.27;
+        let x = (i as f32 - 1.0) * pitch;
         pads.push(Pad::tht((i + 1).to_string(), *l, x, 0.0, 1.05, 0.6));
-        body.push(vertical_lead(x, 0.0, lift, 0.45, Material::Tin));
+        if pitch > 1.5 {
+            // Leads leave the body at 1.27 mm and are kinked out to the wider pitch.
+            let x0 = (i as f32 - 1.0) * 1.27;
+            body.push(vertical_lead(x, 0.0, 1.2, 0.45, Material::Tin));
+            body.push(Primitive::cuboid([(x + x0) * 0.5, 0.0, 1.6], [(x - x0).abs() + 0.45, 0.45, 0.8], Material::Tin));
+            body.push(Primitive::cuboid([x0, 0.0, 2.5], [0.45, 0.45, 1.0], Material::Tin));
+        } else {
+            body.push(vertical_lead(x, 0.0, lift, 0.45, Material::Tin));
+        }
     }
-    Footprint { pads, body, courtyard: [5.2, 5.2], is_module: false }
+    Footprint { pads, body, courtyard: [pitch * 2.0 + 2.6, 5.2], is_module: false }
 }
 
 /// TO-220 standing vertically. Labels for pins 1..3.

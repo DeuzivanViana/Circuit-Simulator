@@ -151,6 +151,8 @@ pub enum Interaction {
     Toggle,
     /// Live parameter edited with the scroll wheel (pot position, light level...).
     Knob(&'static str),
+    /// Matrix keypad: the key under the cursor is held while the mouse button is.
+    Keypad,
 }
 
 /// Runtime hooks produced while building the electrical model.
@@ -164,6 +166,10 @@ pub enum Binding {
     VariableResistor { device: DeviceId, curve: ResistanceCurve },
     Mcu { kind: cs_avr::McuKind, bank: DeviceId, pins: Vec<u8>, vcc: NodeId, gnd: NodeId },
     Oled { vcc: NodeId, gnd: NodeId, sda: NodeId, scl: NodeId, address: u8, height: usize, load: DeviceId },
+    /// HD44780 16×2 LCD on a PCF8574 I²C backpack (`load` is the logic + backlight supply).
+    Lcd { vcc: NodeId, gnd: NodeId, sda: NodeId, scl: NodeId, address: u8, load: DeviceId },
+    /// Matrix keypad contacts in key order (row-major).
+    Keypad { keys: Vec<DeviceId> },
     BenchSupply { device: DeviceId },
     Source { device: DeviceId },
     Motor { device: DeviceId },

@@ -1484,6 +1484,7 @@ fn hover_tooltip(ui: &Ui, fonts: &UiFonts, app: &mut App) {
             let hint = match def.map(|d| d.interaction) {
                 Some(cs_library::Interaction::Momentary) => Some("Hold left mouse to press (while running)"),
                 Some(cs_library::Interaction::Toggle) => Some("Click to toggle (while running)"),
+                Some(cs_library::Interaction::Keypad) => Some("Click a key, or select it and type 0-9, * (Backspace) and # (Enter), while running"),
                 Some(cs_library::Interaction::Knob(_)) => Some("Scroll to adjust · Shift = fine"),
                 _ => None,
             };

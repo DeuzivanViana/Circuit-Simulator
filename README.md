@@ -1,6 +1,6 @@
 # Circuit Simulator
 
-A 3D electronics bench for real projects. You place real components with millimetre-accurate footprints on boards and breadboards, wire them up and power them. The circuit then runs in real time: an analog circuit solver, cycle-accurate AVR microcontrollers running real Arduino firmware (`.hex`), an emulated SSD1306 OLED and MPU-6050 IMU, simulated 433 MHz and RC radio links, and Box3D mechanics for servos, motors and whole quadcopters that you can fly.
+A 3D electronics bench for real projects. You place real components with millimetre-accurate footprints on boards and breadboards, wire them up and power them. The circuit then runs in real time: an analog circuit solver, cycle-accurate AVR microcontrollers running real Arduino firmware (`.hex`), an emulated SSD1306 OLED, HD44780 character LCD (I²C backpack) and MPU-6050 IMU, simulated 433 MHz and RC radio links, and Box3D mechanics for servos, motors and whole quadcopters that you can fly.
 
 Written in Rust. Rendering uses raylib (custom PBR shaders, shadow mapping) and the interface uses Dear ImGui with docking. MIT licensed.
 
@@ -92,6 +92,9 @@ Firmware runs exactly as compiled, with nothing interpreted:
   - an ESC with a brushless motor and propeller load.
 - **Microcontrollers (`crates/avr`)**: a cycle-counted AVR core (ATmega328P at 16 MHz, ATtiny85 at 16.5 MHz) with GPIO, timers and PWM, the USART, ADC, TWI (I²C), EEPROM and interrupts. Pins are mixed-signal: outputs drive the analog circuit through their real output resistance, and inputs read real voltages with thresholds. The USART works at bit level: TX produces the real waveform on PD1, and RX samples PD0 when something is wired to it (otherwise the serial monitor feeds it).
 - **SSD1306 OLED**: the controller is emulated from the I²C bytes the firmware sends, including init sequence, addressing modes, contrast, inversion and remap. The panel current depends on how many pixels are lit.
+- **LCD1602 with I²C backpack**: the PCF8574 port expander and the HD44780 controller are emulated separately. The firmware has to clock E through I²C writes and run the 4-bit init sequence; DDRAM/CGRAM, entry modes, display shift, cursor and blink work, and an uninitialised panel shows the row of dark boxes. The backlight bit switches ~22 mA of supply current.
+- **Matrix keypad**: each key is a real ~100 Ω contact between its row and column, so the firmware's scan (drive a column low, read the rows) works electrically. Microcontroller pins that drive other parts stop the CPU at each edge and settle the circuit for 2 µs, so read-back right after a write sees the new level.
+- **Buzzer sound**: while an active buzzer draws current the app plays its ~2.7 kHz tone (silent without an audio device or with `CS_NO_AUDIO=1`).
 - **MPU-6050 (GY-521)**: register-level model (WHO_AM_I, sleep, DLPF, full-scale ranges, burst reads). On a flying airframe it measures the body's real specific force and rotation rates, with noise and a per-chip gyro bias.
 - **Radio**: the RF field itself is not solved, but the links behave like the real modules. A 433 MHz ASK transmitter (FS1000A) keys its carrier while DATA is high. Every powered receiver (XY-MK-5V) on the same frequency reproduces it, with a ~40 µs bandwidth limit, and with AGC noise when no carrier is present, so firmware must frame its packets. The RC receiver outputs an 8-channel PPM frame (22.5 ms) from the keyboard or gamepad sticks.
 - **Mechanics**: Box3D rigid bodies on revolute joints for DC-motor rotors, servo output shafts (joint motor with the datasheet speed and stall torque) and drone propellers. A board of kind *airframe* is a free rigid body whose mass and inertia come from the parts on it. Each propeller pushes it with thrust `ct·ω²` at its motor and twists it with the motor's reaction torque. Quadratic air drag and the ground are included.
@@ -105,7 +108,9 @@ This is the first usable version. These parts are not done yet:
 - **ESP32** (WROOM module and the 30-pin DevKit V1): modelled electrically only (USB/VIN supply, AMS1117, supply current, power LED). Xtensa firmware is not executed, so the GPIOs stay high-impedance.
 - **ATtiny85 USI** (hardware I²C/SPI) is not emulated. The Digispark example bit-bangs I²C. SPI on the ATmega328P is not emulated either.
 - **The CH340 / V-USB USB-serial bridges** are not modelled. The serial monitor talks to the MCU's UART directly.
-- **There is no Gerber/PCBWay export** and no geometric DRC yet. The project format (JSON) already stores board outlines, pads, traces and copper weight for that.
+- **There is no Gerber/PCBWay export** yet. Copper DRC and a two-layer autorouter exist; the project format (JSON) stores board outlines, pads, both copper layers, vias and copper weight.
+- **Mechanics of glued parts and gears**: glued shapes and meshed gears follow their driver kinematically and load it with their (reflected) inertia, but gravity torque, tooth friction and backlash are not modelled.
+- **Displays**: the LCD contrast trimmer is fixed at a readable setting; the HD44780 busy flag is not readable (firmware must use delays, as most libraries do).
 - **Flight**: the airframe is one rigid body. Frame flex, propeller wash, ground effect and wind are not modelled. Without GPS or a barometer the example drifts slowly, like a real angle-mode quad.
 - **Radio range**: links work at any distance and through anything. There is no path loss or interference between different transmitters on the same frequency.
 - **Shortcuts and clicks**: very short key taps or clicks can be missed at low frame rates.

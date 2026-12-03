@@ -153,7 +153,7 @@ pub fn autoroute(project: &mut Project, lib: &Library, board: Id, opt: RouteOpti
         parent[ra] = rc;
     }
     project.wires.retain(|w| !bodge(w));
-    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut groups: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
     for i in 0..pads.len() {
         let r = find(&mut parent, i);
         groups.entry(r).or_default().push(i);

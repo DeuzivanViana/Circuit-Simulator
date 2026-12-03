@@ -2,6 +2,7 @@
 //! and mechanical simulation.
 
 mod app;
+mod audio;
 mod camera;
 mod fly;
 mod gfx;
@@ -122,6 +123,7 @@ fn main() {
         app.load_example(args.example.as_deref().unwrap_or("nano_oled_pot"));
     }
 
+    let mut beeper = audio::Beeper::new(args.screenshot.is_none());
     let mut frame = 0u32;
     let perf = std::env::var_os("CS_PERF").is_some();
     let mut acc = [0f64; 4];
@@ -145,6 +147,7 @@ fn main() {
         };
         let t1 = std::time::Instant::now();
         app.update(dt, !want_mouse, !want_keys);
+        beeper.update(app.buzzing());
         let t2 = std::time::Instant::now();
         unsafe {
             ffi::BeginDrawing();

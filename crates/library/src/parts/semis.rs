@@ -125,7 +125,7 @@ pub fn defs() -> Vec<ComponentDef> {
             params: || {
                 vec![
                     ParamSpec::choice("part", "Part", &["2N2222", "2N3904", "2N3906", "BC547", "BC557", "S8050", "TIP120"], "2N2222"),
-                    ParamSpec::choice("package", "Package", &["TO-92", "SOT-23"], "TO-92"),
+                    ParamSpec::choice("package", "Package", &["TO-92", "TO-92 (2.54 mm formed leads)", "SOT-23"], "TO-92"),
                 ]
             },
             footprint: |p| {
@@ -136,6 +136,8 @@ pub fn defs() -> Vec<ComponentDef> {
                     to220(pins, part)
                 } else if p.s("package") == "SOT-23" {
                     sot23(["B", "E", "C"], &part[part.len().saturating_sub(3)..])
+                } else if p.s("package").starts_with("TO-92 (") {
+                    to92_pitch(pins, part, 2.54)
                 } else {
                     to92(pins, part)
                 }

@@ -27,6 +27,7 @@ pub fn all() -> Vec<Example> {
         Example { id: "esp32_breadboard", title: "ESP32 DevKit on two breadboards", description: "ESP32 DevKit V1 straddling two breadboards (inner rails removed), powered from its USB port (click it). Only the power path is simulated: Xtensa firmware does not run yet.", build: esp32_breadboard },
         Example { id: "quad_flight", title: "Flyable quadcopter", description: "250 mm X quad: ATmega328P flight controller (real firmware: PPM decoding, MPU-6050 over I²C, complementary filter, cascaded PID, 488 Hz ESC PWM), four 2204 motors on 5\" props, 3S LiPo. The airframe is a free Box3D rigid body pushed by the propellers. Press Fly, arm with Enter, climb with W.", build: quad_flight },
         Example { id: "gear_train", title: "Gear train (motor + spur gears)", description: "130 motor standing on a plywood base drives a two-stage spur gear train (12:36, then 12:48, 1:12 overall) with a beam glued to the output gear. The gears mesh by geometry and their inertia, reflected through the ratios, loads the motor: watch the spin-up current.", build: gear_train },
+        Example { id: "prop_timer", title: "Toy prop timer (game \"bomb\")", description: "Countdown prop of the kind used in airsoft and escape-room games, made only of real, harmless parts: Arduino Nano on a 9 V battery, LCD1602 with I²C backpack, 4×3 membrane keypad and an active buzzer behind a 2N2222. Type a 4-7 digit code (click the keys, or select the keypad and type) and press # to arm; 40 s countdown with beeps that speed up; enter the code again and # to defuse. It only beeps and shows text.", build: prop_timer },
         Example { id: "nano_blink", title: "Arduino Nano blink", description: "The classic: D13 LED toggling every 500 ms, powered from USB, log on the serial monitor.", build: nano_blink },
     ]
 }
@@ -719,6 +720,61 @@ fn quad_flight(lib: &Library) -> Project {
         b.wire((*m, "BAT+"), (bat, "+"), RED);
         b.wire((*m, "BAT-"), (bat, "-"), BLACK);
         b.wire((*m, "SIGNAL"), (esc, &(i + 1).to_string()), WHITE);
+    }
+    b.finish()
+}
+
+/// Toy game-prop countdown timer: Nano + LCD1602 (I²C) + 4×3 keypad + buzzer + LEDs.
+fn prop_timer(lib: &Library) -> Project {
+    let mut b = Bench::new(
+        lib,
+        "Toy prop timer",
+        "Game prop (airsoft / escape room style) built from real parts. Type a 4-7 digit code on the keypad (click the keys, or select the keypad and type digits, Enter = #, Backspace = *) and press # to arm. The LCD counts down 40 s while the buzzer beeps faster and faster; type the code again and # to defuse, or wait for the end-of-round tone. * resets. It only shows text and beeps.",
+    );
+    let (_, j1, j2) = nano_board(&mut b, [-95.0, 30.0, 3.0], "bomb_prop.hex");
+    let bb = b.breadboard("400", [10.0, 40.0, 0.0]);
+    let h = |c: char, n: usize| format!("{c}{n}");
+    // Buzzer straddles the channel at column 5: − in e5 (top half), + in f5.
+    let mid = (b.row('e') + b.row('f')) * 0.5;
+    let bz = b.part("buzzer", b.col(5.0), mid, 90.0, &[("voltage", choice("5V"))]);
+    // 2N2222 (EBC, leads formed to 2.54 mm) turned round: C a5, B a6, E a7.
+    let q = b.part("bjt", b.col(6.0), b.row('a'), 180.0, &[("part", choice("2N2222")), ("package", choice("TO-92 (2.54 mm formed leads)"))]);
+    let rb = b.part("resistor", b.col(8.0), b.row('b'), 0.0, &[("value", num(1e3))]);
+    // Red LED (D10) and green LED (D11), 220 Ω each.
+    let rr = b.part("resistor", b.col(14.0), b.row('c'), 0.0, &[("value", num(220.0))]);
+    let dr = b.part("led", b.col(16.5), b.row('a'), 0.0, &[("color", choice("Red"))]);
+    let rg = b.part("resistor", b.col(22.0), b.row('c'), 0.0, &[("value", num(220.0))]);
+    let dg = b.part("led", b.col(24.5), b.row('a'), 0.0, &[("color", choice("Green"))]);
+    let _ = (bz, q, rb, rr, dr, rg, dg);
+    b.desk();
+    let bat = b.part("battery", -160.0, 30.0, 90.0, &[("type", choice("9V PP3"))]);
+    let lcd = b.part("lcd1602_i2c", 20.0, -30.0, 0.0, &[]);
+    let kp = b.part("keypad_4x3", -95.0, -135.0, 0.0, &[]);
+    // 9 V into VIN (AMS1117 -> 5 V on the Nano).
+    b.wire((bat, "+"), (j2, "15"), RED);
+    b.wire((bat, "-"), (j1, "4"), BLACK);
+    // Breadboard rails from the Nano's 5 V regulator.
+    b.jumper((j2, "12".into()), (bb, b.rail("T+", 1)), RED);
+    b.jumper((j2, "14".into()), (bb, b.rail("T-", 2)), BLACK);
+    b.jumper((bb, b.rail("T+", 28)), (bb, b.rail("B+", 28)), RED);
+    // Buzzer + from the bottom rail, emitter to ground, base resistor from D9.
+    b.jumper((bb, h('j', 5)), (bb, b.rail("B+", 5)), RED);
+    b.jumper((bb, h('b', 7)), (bb, b.rail("T-", 7)), BLACK);
+    b.jumper((j1, "12".into()), (bb, h('d', 10)), ORANGE);
+    // LEDs: D10 -> c12..c16 -> red LED a16/a17; D11 -> c20..c24 -> green LED a24/a25.
+    b.jumper((j1, "13".into()), (bb, h('e', 12)), WHITE);
+    b.jumper((bb, h('b', 17)), (bb, b.rail("T-", 17)), BLACK);
+    b.jumper((j1, "14".into()), (bb, h('e', 20)), GREEN);
+    b.jumper((bb, h('b', 25)), (bb, b.rail("T-", 25)), BLACK);
+    // LCD backpack: GND, VCC from the rails; SDA A4, SCL A5.
+    b.wire((lcd, "GND"), (bb, &b.rail("T-", 29)), BLACK);
+    b.wire((lcd, "VCC"), (bb, &b.rail("T+", 30)), RED);
+    b.wire((lcd, "SDA"), (j2, "8"), BLUE);
+    b.wire((lcd, "SCL"), (j2, "9"), YELLOW);
+    // Keypad ribbon: R1..R4 -> D2..D5, C1..C3 -> D6..D8.
+    let colors = [YELLOW, ORANGE, RED, [140, 80, 40], GREEN, BLUE, [140, 60, 200]];
+    for i in 0..7 {
+        b.wire((kp, &(i + 1).to_string()), (j1, &(i + 5).to_string()), colors[i]);
     }
     b.finish()
 }

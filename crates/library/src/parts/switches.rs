@@ -86,5 +86,64 @@ pub fn defs() -> Vec<ComponentDef> {
             interaction: Interaction::Toggle,
             free_standing: false,
         },
-    ]
+            ComponentDef {
+            id: "keypad_4x3",
+            name: "4×3 membrane keypad",
+            category: Category::Switch,
+            description: "Phone-style 12-key membrane matrix keypad (69 × 77 mm) with an 85 mm ribbon ending in a 7-pin 2.54 mm female connector: R1..R4, C1..C3. Each key is a carbon-on-silver contact (~100 Ω closed) joining its row to its column; the firmware scans it (drive one column low, read the rows with pull-ups). Click a key while running.",
+            prefix: "KP",
+            params: Vec::new,
+            footprint: |_| {
+                let mut body = vec![
+                    Primitive::cuboid([0.0, 0.0, 0.4], [KEYPAD_W, KEYPAD_H, 0.8], Material::Plastic([24, 24, 26])),
+                    // Ribbon and connector housing.
+                    Primitive::cuboid([0.0, KEYPAD_H * 0.5 + 42.5, 0.15], [18.0, 85.0, 0.3], Material::Plastic([30, 30, 32])),
+                    Primitive::cuboid([0.0, KEYPAD_H * 0.5 + 85.0 + 3.0, 1.3], [18.2, 6.0, 2.6], Material::BLACK_PLASTIC),
+                ];
+                for (i, label) in KEYPAD_KEYS.iter().enumerate() {
+                    let (x, y) = keypad_key_pos(i);
+                    body.push(Primitive::cuboid([x, y, 1.05], [KEY_W, KEY_H, 0.5], Material::Plastic([38, 38, 42])).labeled(*label));
+                }
+                let pads = KEYPAD_PINS.iter().enumerate().map(|(i, l)| Pad::terminal((i + 1).to_string(), *l, (i as f32 - 3.0) * 2.54, KEYPAD_H * 0.5 + 85.0 + 6.0, 1.3, 1.0)).collect();
+                Footprint { pads, body, courtyard: [KEYPAD_W, KEYPAD_H], is_module: true }
+            },
+            build: |_, ctx| {
+                let rows: Vec<_> = (0..4).map(|i| ctx.pin(&(i + 1).to_string())).collect();
+                let cols: Vec<_> = (0..3).map(|i| ctx.pin(&(i + 5).to_string())).collect();
+                let mut keys = Vec::new();
+                for (i, label) in KEYPAD_KEYS.iter().enumerate() {
+                    let n = ctx.name(&format!("K{label}"));
+                    let mut sw = Switch::new(n, rows[i / 3], cols[i % 3], false);
+                    sw.r_on = 100.0;
+                    keys.push(ctx.circuit.add_device(sw));
+                }
+                ctx.bind(Binding::Keypad { keys });
+            },
+            summary: |_| "4×3 matrix, 7-pin".into(),
+            interaction: Interaction::Keypad,
+            free_standing: true,
+        },
+]
+}
+
+pub const KEYPAD_W: f32 = 69.2;
+pub const KEYPAD_H: f32 = 76.9;
+const KEY_W: f32 = 15.0;
+const KEY_H: f32 = 11.0;
+/// Keys in matrix order: index = row * 3 + column.
+pub const KEYPAD_KEYS: [&str; 12] = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"];
+pub const KEYPAD_PINS: [&str; 7] = ["R1", "R2", "R3", "R4", "C1", "C2", "C3"];
+
+/// Centre of key `i` in the keypad's local frame (mm).
+pub fn keypad_key_pos(i: usize) -> (f32, f32) {
+    let (r, c) = ((i / 3) as f32, (i % 3) as f32);
+    ((c - 1.0) * 20.0, (1.5 - r) * 16.0 - 3.0)
+}
+
+/// Key under a point given in the keypad's local frame.
+pub fn keypad_key_at(p: [f32; 2]) -> Option<usize> {
+    (0..12).find(|&i| {
+        let (x, y) = keypad_key_pos(i);
+        (p[0] - x).abs() <= KEY_W * 0.5 + 1.5 && (p[1] - y).abs() <= KEY_H * 0.5 + 1.5
+    })
 }
