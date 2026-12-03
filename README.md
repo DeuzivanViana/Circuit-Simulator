@@ -4,6 +4,66 @@ A 3D electronics bench for real projects. You place real components with millime
 
 Written in Rust. Rendering uses raylib (custom PBR shaders, shadow mapping) and the interface uses Dear ImGui with docking. MIT licensed.
 
+![The bench running the toy prop timer example: Nano, LCD1602, keypad and buzzer on a breadboard, with the inspector and serial monitor](docs/screenshots/interface.jpg)
+
+See the [gallery](#gallery) for every built-in example.
+
+## Gallery
+
+All screenshots are taken from the release build running the built-in examples (*Examples* menu, or `./circuit-sim --example <id>`).
+
+### Microcontrollers running real firmware
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/nano-oled-pot.jpg" alt="Arduino Nano + OLED + pot"><br><b>Arduino Nano + OLED + pot</b><br><code>nano_oled_pot</code>: a Nano rebuilt part by part (TQFP ATmega328P, crystal, AMS1117, USB) running the Arduino core: pot on A0, PWM LED, button, SSD1306 over I²C.</td>
+<td width="50%" valign="top"><img src="docs/screenshots/digispark-oled.jpg" alt="Digispark ATtiny85 + OLED"><br><b>Digispark ATtiny85 + OLED</b><br><code>digispark_oled</code>: ATtiny85 at 16.5 MHz bit-banging I²C to an SSD1306. The board copper is autorouted on two layers and passes DRC.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/prop-timer.jpg" alt="Toy prop timer"><br><b>Toy prop timer</b><br><code>prop_timer</code>: a game-prop countdown (airsoft / escape-room style) built from real parts: Nano on 9 V, LCD1602 with I²C backpack, 4×3 membrane keypad and an active buzzer behind a 2N2222.</td>
+<td width="50%" valign="top"><img src="docs/screenshots/prop-timer-lcd.jpg" alt="HD44780 + PCF8574 emulation"><br><b>HD44780 + PCF8574 emulation</b><br>The LCD shows exactly what the firmware sent over I²C: 4-bit init by instruction, DDRAM writes, backlight bit. Here the timer is armed and counting down.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/rf-link.jpg" alt="433 MHz radio link"><br><b>433 MHz radio link</b><br><code>rf_link</code>: two Nanos on breadboards, FS1000A transmitter and XY-MK-5V receiver. The UART bits travel over the pins and the radio model; the receiver shows them on an OLED.</td>
+<td width="50%" valign="top"><img src="docs/screenshots/servo-esc.jpg" alt="Servo + drone motor"><br><b>Servo + drone motor</b><br><code>nano_servo_esc</code>: Timer1 servo and ESC pulses from a Nano, a 3S LiPo and a 2204 motor with a 5" prop; an aluminium beam is glued to the servo horn.</td>
+</tr>
+</table>
+
+### Breadboards
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/breadboard-555.jpg" alt="555 flasher on a breadboard"><br><b>555 flasher on a breadboard</b><br><code>breadboard_555</code>: the DIP straddles the channel, parts snap to the holes and every pin joins its 5-hole clip.</td>
+<td width="50%" valign="top"><img src="docs/screenshots/esp32-breadboards.jpg" alt="ESP32 DevKit on two breadboards"><br><b>ESP32 DevKit on two breadboards</b><br><code>esp32_breadboard</code>: the 30-pin DevKit is too wide for one 830 breadboard, so it straddles two with the inner rails removed, as on a real bench.</td>
+</tr>
+</table>
+
+### Analog circuits
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/led-basics.jpg" alt="LED, button & dimmer"><br><b>LED, button & dimmer</b><br><code>led_basics</code>: bench supply with current limit, push button and a potentiometer dimming an LED.</td>
+<td width="50%" valign="top"><img src="docs/screenshots/night-light.jpg" alt="LDR night light"><br><b>LDR night light</b><br><code>night_light</code>: 9 V → 7805, LDR divider into an LM393 comparator with a trimmer threshold.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/motor-driver.jpg" alt="MOSFET motor driver"><br><b>MOSFET motor driver</b><br><code>motor_driver</code>: IRLZ44N low-side switch with a Schottky flyback diode; the 130 motor rotor runs in Box3D.</td>
+<td width="50%" valign="top"><img src="docs/screenshots/led-burnt.jpg" alt="Real ratings"><br><b>Real ratings</b><br>Parts fail when they leave their datasheet limits: this LED was wired without a resistor and burnt open. It stays dead until you replace it.</td>
+</tr>
+</table>
+
+### Mechanics and flight
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/gear-train.jpg" alt="Gear train"><br><b>Gear train</b><br><code>gear_train</code>: a vertical 130 motor drives involute spur gears (12:36, then 12:48, 1:12 overall). Gears mesh by geometry and their reflected inertia loads the motor.</td>
+<td width="50%" valign="top"><img src="docs/screenshots/group-gizmo.jpg" alt="Group selection"><br><b>Group selection</b><br>Shift+click or drag a box to select parts and boards together, then move them on any axis with the 3D gizmo.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/screenshots/quadcopter.jpg" alt="Flyable quadcopter"><br><b>Flyable quadcopter</b><br><code>quad_flight</code>: ATmega328P flight controller (PPM, MPU-6050, PID), four 2204 motors on 5" props, 3S LiPo.</td>
+<td width="50%" valign="top"><img src="docs/screenshots/quadcopter-flying.jpg" alt="Flight mode"><br><b>Flight mode</b><br>Press G: the keyboard becomes the RC transmitter and the airframe is a free Box3D rigid body pushed by its propellers.</td>
+</tr>
+</table>
+
 ## Running
 
 ```bash
@@ -119,12 +179,13 @@ This is the first usable version. These parts are not done yet:
 
 ```
 crates/engine    circuit solver and device models
-crates/avr       AVR core, peripherals, SSD1306 controller, Intel HEX loader
+crates/avr       AVR core, peripherals, SSD1306 / HD44780 controllers, Intel HEX loader
 crates/library   component catalogue: parameters, variants, 3D footprints, electrical build
-crates/project   bench model, netlist extraction, runtime, Box3D mechanics, worker thread, examples
+crates/project   bench model, netlist, DRC and autorouter, runtime, Box3D mechanics, gears, examples
 crates/app       raylib renderer, camera, Dear ImGui backend and panels, editor
 assets/          fonts (Inter, JetBrains Mono, SIL OFL), example firmware, part models (glTF)
 firmware/        example Arduino sketches and their build script
+docs/screenshots README images (taken from the release build)
 tools/           packaging scripts; tools/blender/make_models.py generates the part models
 ```
 
