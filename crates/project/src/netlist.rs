@@ -43,6 +43,8 @@ pub struct Netlist {
     pub parts: Vec<PartModel>,
     /// Problems found while building (unknown parts, dangling wires...).
     pub warnings: Vec<String>,
+    /// Copper design-rule violations (shorts on the boards).
+    pub drc: Vec<crate::drc::Violation>,
 }
 
 struct UnionFind {
@@ -193,6 +195,33 @@ pub fn build(project: &Project, lib: &Library) -> Netlist {
         }
     }
 
+    // 2c. Design-rule check: copper that touches on a board shorts the nets.
+    let roots: Vec<usize> = (0..pads.len()).map(|i| uf.find(i)).collect();
+    let drc = crate::drc::check(project, lib, &|r: &PadRef| index.get(r).map(|&i| roots[i]));
+    if project.settings.drc_shorts {
+        for v in &drc {
+            if let (Some(&a), Some(&b)) = (index.get(&v.a), index.get(&v.b)) {
+                uf.union(a, b);
+                links.push((a, b, 0.02));
+            }
+        }
+    }
+    {
+        let refdes = |p: &PadRef| project.part(p.part).map_or("?".to_string(), |x| format!("{}.{}", x.refdes, p.pad));
+        for v in drc.iter().take(12) {
+            let what = match v.kind {
+                crate::drc::ViolationKind::TraceTrace => "tracks touch",
+                crate::drc::ViolationKind::TracePad => "track over pad",
+                crate::drc::ViolationKind::PadPad => "pads overlap",
+            };
+            let effect = if project.settings.drc_shorts { "short" } else { "would short" };
+            warnings.push(format!("DRC: {what} ({} / {}) at {:.1}, {:.1} mm: {effect}", refdes(&v.a), refdes(&v.b), v.at[0], v.at[1]));
+        }
+        if drc.len() > 12 {
+            warnings.push(format!("DRC: {} more copper violations", drc.len() - 12));
+        }
+    }
+
     // 3. Group into nets and pick the ground reference.
     let mut root_to_net: HashMap<usize, usize> = HashMap::new();
     let mut nets: Vec<Net> = Vec::new();
@@ -332,7 +361,7 @@ pub fn build(project: &Project, lib: &Library) -> Netlist {
         }
     }
 
-    Netlist { circuit, nets, pad_net, pad_node, parts, warnings }
+    Netlist { circuit, nets, pad_net, pad_node, parts, warnings, drc }
 }
 
 /// Routed length of a trace (mm): pad to route points to pad.

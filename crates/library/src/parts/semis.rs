@@ -20,7 +20,7 @@ pub fn defs() -> Vec<ComponentDef> {
                 let smd = p.s("package") == "SMD";
                 let part = p.s("part");
                 if smd {
-                    let code = if part == "1N4148" || part.starts_with("Zener") { "1206" } else { "2512" };
+                    let code = if part == "1N4148" || part.starts_with("Zener") { "SOD-123" } else { "SMA" };
                     let mut f = chip_smd(code, Material::Epoxy, ["A", "K"], Some(part.replace("Zener ", "Z")));
                     let (l, w, h, _, _) = chip_dims(code);
                     f.body.push(Primitive::cuboid([l * 0.28, 0.0, h + 0.01], [0.3, w * 0.9, 0.02], Material::Plastic([200, 200, 200])));

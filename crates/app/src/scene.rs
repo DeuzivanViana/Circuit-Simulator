@@ -806,7 +806,7 @@ impl Scene {
                 pbr = pbr.glow([0.02, 0.14, 0.13]);
             }
             let bf = Mat4::translate(b.position).mul(&Mat4::rot_z(b.rotation_deg.to_radians()));
-            for w in pts.windows(2) {
+            for (si, w) in pts.windows(2).enumerate() {
                 let (p0, p1) = ([w[0][0], w[0][1]], [w[1][0], w[1][1]]);
                 let d = [p1[0] - p0[0], p1[1] - p0[1]];
                 let l = (d[0] * d[0] + d[1] * d[1]).sqrt();
@@ -814,10 +814,29 @@ impl Scene {
                     continue;
                 }
                 let ang = d[1].atan2(d[0]);
-                let mid = [(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5, b.thickness + 0.01];
+                // Top copper on the board face, bottom copper under it.
+                let z = if t.layer(si) == 0 { b.thickness + 0.01 } else { -0.01 };
+                let mid = [(p0[0] + p1[0]) * 0.5, (p0[1] + p1[1]) * 0.5, z];
                 let m = bf.mul(&Mat4::translate(mid)).mul(&Mat4::rot_z(ang)).mul(&Mat4::scale([l + t.width, t.width, 0.035]));
                 self.push(MeshKind::Cube, m, pbr);
             }
+            // Plated vias: tinned ring on both faces, drill through.
+            for vi in t.vias() {
+                let v = t.points[vi];
+                let ring = material_pbr(&Material::Tin);
+                let m = bf.mul(&Mat4::translate([v[0], v[1], b.thickness * 0.5])).mul(&Mat4::scale([cs_project::drc::VIA_DIAMETER, cs_project::drc::VIA_DIAMETER, b.thickness + 0.05]));
+                self.push(MeshKind::Cyl, m, ring);
+                let m = bf.mul(&Mat4::translate([v[0], v[1], b.thickness * 0.5])).mul(&Mat4::scale([cs_project::drc::VIA_DRILL, cs_project::drc::VIA_DRILL, b.thickness + 0.07]));
+                self.push(MeshKind::Cyl, m, Pbr::solid([8, 8, 8], 0.0, 1.0));
+            }
+        }
+        // Copper shorts found by the design-rule check: red rings on the board.
+        for (bid, at) in &snap.layout.drc {
+            let Some(b) = project.board(*bid) else { continue };
+            self.delta = deltas.get(bid).copied();
+            let bf = Mat4::translate(b.position).mul(&Mat4::rot_z(b.rotation_deg.to_radians()));
+            let m = bf.mul(&Mat4::translate([at[0], at[1], b.thickness + 0.3])).mul(&Mat4::scale([1.6, 1.6, 0.25]));
+            self.push(MeshKind::Cyl, m, Pbr::solid([240, 40, 40], 0.0, 0.4).glow([0.9, 0.05, 0.05]).alpha(0.7));
         }
         self.delta = None;
         for part in &project.parts {
@@ -1173,7 +1192,7 @@ pub fn wire_ends(project: &Project, lib: &Library, w: &cs_project::Wire) -> [boo
         if part.placement.board.and_then(|b| project.board(b)).is_some_and(|b| b.kind == cs_project::BoardKind::Airframe) {
             return false;
         }
-        if part.def == "screw_terminal" {
+        if part.def == "screw_terminal" || w.awg >= 28 {
             return false;
         }
         cs_project::footprint_of(lib, part).and_then(|fp| fp.pad(&p.pad).map(|pad| pad.drill.is_some())).unwrap_or(false)

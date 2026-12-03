@@ -10,8 +10,23 @@ pub fn defs() -> Vec<ComponentDef> {
             category: Category::Switch,
             description: "6 × 6 mm tactile switch. Pins 1-2 and 3-4 are internally connected; pressing joins both pairs. Hold the mouse button on it while simulating.",
             prefix: "SW",
-            params: || vec![ParamSpec::choice("size", "Size", &["6x6 THT", "12x12 THT"], "6x6 THT")],
+            params: || vec![ParamSpec::choice("size", "Size", &["6x6 THT", "12x12 THT", "4x3 SMD"], "6x6 THT")],
             footprint: |p| {
+                if p.s("size") == "4x3 SMD" {
+                    // 4 × 3 mm SMD tact switch (the reset button of Nano-style boards).
+                    let body = vec![
+                        Primitive::cuboid([0.0, 0.0, 0.8], [4.0, 3.0, 1.6], Material::STEEL),
+                        Primitive::cuboid([0.0, 0.0, 1.0], [3.0, 2.2, 1.9], Material::Plastic([240, 240, 235])),
+                        Primitive::cylinder([0.0, 0.0, 2.2], Axis::Z, 1.4, 0.8, Material::Plastic([30, 30, 32])).tagged(Tag::Actuator),
+                    ];
+                    let pads = vec![
+                        Pad::smd("1", "1", -2.5, -0.9, 0.9, 0.7),
+                        Pad::smd("2", "2", 2.5, -0.9, 0.9, 0.7),
+                        Pad::smd("3", "3", -2.5, 0.9, 0.9, 0.7),
+                        Pad::smd("4", "4", 2.5, 0.9, 0.9, 0.7),
+                    ];
+                    return Footprint { pads, body, courtyard: [5.6, 3.4], is_module: false };
+                }
                 let big = p.s("size") == "12x12 THT";
                 let (s, h, act, px, py) = if big { (12.0, 4.3, 7.0, 6.25, 2.5) } else { (6.0, 3.5, 3.5, 3.25, 2.25) };
                 let body = vec![

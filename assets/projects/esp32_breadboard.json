@@ -226,6 +226,7 @@
   "settings": {
     "conductor_resistance": false,
     "tolerances": false,
+    "drc_shorts": true,
     "max_step": 0.00005,
     "mcu_quantum": 0.00005,
     "min_edge_step": 4e-6,

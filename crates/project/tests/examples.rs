@@ -308,3 +308,38 @@ fn examples_survive_normal_operation() {
         assert!(d.is_empty(), "{}: {d:?}", e.id);
     }
 }
+
+#[test]
+fn example_boards_pass_drc() {
+    let lib = Library::standard();
+    for e in examples::all() {
+        let p = (e.build)(&lib);
+        let nl = netlist::build(&p, &lib);
+        assert!(nl.drc.is_empty(), "{}: {:?}", e.id, nl.drc.first());
+        // Every connection is copper, none is a bodge wire.
+        assert!(!p.wires.iter().any(|w| w.awg >= 28), "{}: bodge wires", e.id);
+    }
+}
+
+#[test]
+fn crossing_traces_short_the_nets() {
+    // Two LEDs fed by separate supplies; their tracks cross on one board.
+    let lib = Library::standard();
+    let mut p = (examples::by_id("led_basics").unwrap().build)(&lib);
+    let board = p.boards[0].id;
+    let before = netlist::build(&p, &lib).nets.len();
+    // A straight track across the whole board from one pad to another of a different net.
+    let pads: Vec<_> = cs_project::drc::board_pads(&p, &lib, p.board(board).unwrap()).into_iter().collect();
+    let nl = netlist::build(&p, &lib);
+    let (a, b) = pads
+        .iter()
+        .flat_map(|x| pads.iter().map(move |y| (x, y)))
+        .filter(|(x, y)| nl.pad_net.get(&x.pad) != nl.pad_net.get(&y.pad) && x.pad.part != y.pad.part)
+        .max_by(|(x1, y1), (x2, y2)| (x1.pos[0] - y1.pos[0]).hypot(x1.pos[1] - y1.pos[1]).total_cmp(&(x2.pos[0] - y2.pos[0]).hypot(x2.pos[1] - y2.pos[1])))
+        .unwrap();
+    p.add_trace(board, a.pad.clone(), b.pad.clone(), 0.5);
+    let nl = netlist::build(&p, &lib);
+    assert!(!nl.drc.is_empty(), "a straight track across a populated board must hit something");
+    assert!(nl.nets.len() < before, "the short merges nets");
+    assert!(nl.warnings.iter().any(|w| w.starts_with("DRC:")));
+}

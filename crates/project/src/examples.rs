@@ -170,7 +170,13 @@ impl<'a> Bench<'a> {
         self.p.add_wire(pa, pb, color);
     }
 
-    pub fn finish(self) -> Project {
+    /// Lay out the copper of every board for real (two layers, clearances, vias): the
+    /// straight pad-to-pad traces added by `net` only describe the connections.
+    pub fn finish(mut self) -> Project {
+        let boards: Vec<Id> = self.p.boards.iter().filter(|b| !b.is_breadboard()).map(|b| b.id).collect();
+        for b in boards {
+            crate::router::autoroute(&mut self.p, self.lib, b, crate::router::RouteOptions::default());
+        }
         self.p
     }
 }
@@ -282,13 +288,13 @@ fn night_light(lib: &Library) -> Project {
 
 /// Digispark-style ATtiny85 board. Returns (board, header P0..P5, power header 5V/GND/VIN, USB).
 pub fn digispark_board(b: &mut Bench, at: [f32; 3], firmware: &str) -> (Id, Id, Id, Id) {
-    let board = b.board("Digispark (ATtiny85)", [19.0, 26.0], at, SolderMask::Black);
-    let usb = b.part("usb_micro", 0.0, 10.5, 180.0, &[]);
+    let board = b.board("Digispark (ATtiny85)", [22.0, 28.0], at, SolderMask::Black);
+    let usb = b.part("usb_micro", 0.0, 11.5, 180.0, &[]);
     let u = b.part("attiny85", 0.0, -1.0, 0.0, &[("package", choice("SOIC-8")), ("firmware", choice(firmware))]);
-    let reg = b.part("regulator", -5.0, 5.0, 90.0, &[("part", choice("AMS1117-5.0"))]);
-    let ds = b.part("diode", 5.0, 6.0, 90.0, &[("part", choice("1N5819")), ("package", choice("SMD"))]);
-    let c1 = b.part("capacitor_ceramic", -2.5, 2.8, 0.0, &[("value", num(4.7e-6)), ("package", choice("0805"))]);
-    let c2 = b.part("capacitor_ceramic", 4.0, 2.2, 0.0, &[("value", num(100e-9)), ("package", choice("0603"))]);
+    let reg = b.part("regulator", -4.5, 5.6, 90.0, &[("part", choice("AMS1117-5.0"))]);
+    let ds = b.part("diode", 5.5, 5.6, 90.0, &[("part", choice("1N5819")), ("package", choice("SMD"))]);
+    let c1 = b.part("capacitor_ceramic", -6.0, 2.0, 0.0, &[("value", num(4.7e-6)), ("package", choice("0805"))]);
+    let c2 = b.part("capacitor_ceramic", 4.0, 0.3, 0.0, &[("value", num(100e-9)), ("package", choice("0603"))]);
     let rpwr = b.part("resistor", 6.5, -1.5, 90.0, &[("value", num(1e3)), ("package", choice("0603"))]);
     let dpwr = b.part("led", 6.5, -5.0, 90.0, &[("color", choice("Red")), ("package", choice("0603"))]);
     let rled = b.part("resistor", -6.5, -1.5, 90.0, &[("value", num(1e3)), ("package", choice("0603"))]);
@@ -299,7 +305,7 @@ pub fn digispark_board(b: &mut Bench, at: [f32; 3], firmware: &str) -> (Id, Id, 
     let z3 = b.part("diode", -3.0, -7.8, 0.0, &[("part", choice("Zener 3V3")), ("package", choice("SMD"))]);
     let z4 = b.part("diode", 4.0, -8.0, 0.0, &[("part", choice("Zener 3V3")), ("package", choice("SMD"))]);
     let hdr = b.part("pin_header", 0.0, -11.5, 0.0, &[("pins", num(6.0)), ("labels", choice("P0,P1,P2,P3,P4,P5"))]);
-    let pwr = b.part("pin_header", -8.2, 4.0, 90.0, &[("pins", num(3.0)), ("labels", choice("5V,GND,VIN"))]);
+    let pwr = b.part("pin_header", 9.7, 3.0, 90.0, &[("pins", num(3.0)), ("labels", choice("5V,GND,VIN"))]);
 
     // USB VBUS -> Schottky -> 5V; VIN -> regulator -> 5V.
     b.net(&[(usb, "VBUS"), (ds, "A")]);
@@ -340,7 +346,7 @@ pub fn nano_board(b: &mut Bench, at: [f32; 3], firmware: &str) -> (Id, Id, Id) {
     let u = b.part("atmega328p", 1.0, 0.0, 45.0, &[("package", choice("TQFP-32")), ("firmware", choice(firmware))]);
     let usb = b.part("usb_micro", 19.6, 0.0, 90.0, &[]);
     let ds = b.part("diode", 14.5, -3.6, 0.0, &[("part", choice("1N5819")), ("package", choice("SMD"))]);
-    let sw = b.part("push_button", 12.0, 2.0, 0.0, &[]);
+    let sw = b.part("push_button", 12.0, 2.0, 0.0, &[("size", choice("4x3 SMD"))]);
     let y = b.part("crystal", -9.5, 0.0, 90.0, &[("freq", choice("16MHz"))]);
     let cy1 = b.part("capacitor_ceramic", -6.5, 4.2, 90.0, &[("value", num(22e-12)), ("package", choice("0603")), ("dielectric", choice("C0G"))]);
     let cy2 = b.part("capacitor_ceramic", -6.5, -4.2, 90.0, &[("value", num(22e-12)), ("package", choice("0603")), ("dielectric", choice("C0G"))]);

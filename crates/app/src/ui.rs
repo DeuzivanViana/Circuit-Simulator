@@ -313,6 +313,14 @@ fn menu_bar(ui: &Ui, st: &mut UiState, app: &mut App) -> f32 {
                 app.checkpoint();
                 app.project.settings.conductor_resistance = cr;
             }
+            let mut drc = app.project.settings.drc_shorts;
+            if ui.checkbox("Copper DRC shorts", &mut drc) {
+                app.checkpoint();
+                app.project.settings.drc_shorts = drc;
+            }
+            if ui.is_item_hovered() {
+                ui.tooltip_text("Tracks that touch or cross, tracks over foreign pads and overlapping pads short their nets, as they would on the real board.");
+            }
             let mut tol = app.project.settings.tolerances;
             if ui.checkbox("Component tolerances", &mut tol) {
                 app.checkpoint();
@@ -867,6 +875,27 @@ fn board_props(ui: &Ui, fonts: &UiFonts, app: &mut App, id: Id) {
     ui.spacing();
     let n = app.project.parts.iter().filter(|p| p.placement.board == Some(id)).count();
     ui.text_colored(DIM, format!("{n} parts on this board"));
+    if !b.is_breadboard() {
+        ui.spacing();
+        ui.separator();
+        ui.text("Copper");
+        let traces: Vec<&cs_project::Trace> = app.project.traces.iter().filter(|t| t.board == id).collect();
+        let vias: usize = traces.iter().map(|t| t.vias().len()).sum();
+        let bottom = traces.iter().any(|t| (0..=t.points.len()).any(|i| t.layer(i) == 1));
+        ui.text_colored(DIM, format!("{} tracks · {} vias · {}", traces.len(), vias, if bottom { "2 layers" } else { "1 layer" }));
+        let shorts = app.snap.layout.drc.iter().filter(|(bid, _)| *bid == id).count();
+        if shorts > 0 {
+            ui.text_colored(DANGER, format!("DRC: {shorts} copper shorts (red rings)"));
+        } else {
+            ui.text_colored(ACCENT, "DRC: no copper touching");
+        }
+        if ui.button("Autoroute (2 layers, 0.25 mm / 0.15 mm)") {
+            app.autoroute(id);
+        }
+        if ui.is_item_hovered() {
+            ui.tooltip_text("Keeps the connections of the tracks on this board and lays them again with real clearances, top and bottom copper and vias. Connections it cannot fit become bodge wires.");
+        }
+    }
     let _c = ui.push_style_color(StyleColor::Text, DANGER);
     if ui.button("Delete board and its parts") {
         app.delete_selection();
@@ -920,6 +949,9 @@ fn trace_props(ui: &Ui, fonts: &UiFonts, app: &mut App, i: usize) {
     let oz = app.project.board(t.board).map(|b| b.copper_oz).unwrap_or(1.0);
     let r = 1.72e-8 * len * 1e-3 / (f64::from(t.width) * 1e-3 * f64::from(oz) * 35e-6);
     ui.text_colored(DIM, format!("Length {:.1} mm · R ≈ {}", len, format_si(r, "Ω")));
+    let layers: Vec<u8> = (0..=t.points.len()).map(|i| t.layer(i)).collect();
+    let desc = if layers.iter().all(|&l| l == 0) { "top copper".to_string() } else if layers.iter().all(|&l| l == 1) { "bottom copper".to_string() } else { format!("top and bottom, {} vias", t.vias().len()) };
+    ui.text_colored(DIM, desc);
     let mut w = t.width;
     if ui.slider_config("Width", 0.15, 5.0).display_format("%.2f mm").build(&mut w) {
         app.project.traces[i].width = w;

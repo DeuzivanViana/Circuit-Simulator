@@ -344,6 +344,21 @@ impl App {
         self.sync_sim();
     }
 
+    /// Rip up and route the copper of a board again.
+    pub fn autoroute(&mut self, board: Id) {
+        self.checkpoint();
+        let lib = self.lib.clone();
+        let t0 = std::time::Instant::now();
+        let r = cs_project::router::autoroute(&mut self.project, &lib, board, cs_project::router::RouteOptions::default());
+        self.validate_selection();
+        let dt = t0.elapsed().as_secs_f32();
+        if r.failed.is_empty() {
+            self.info(format!("Routed {} tracks, {} vias, {:.0} mm of copper in {:.2} s", r.routed, r.vias, r.length_mm, dt));
+        } else {
+            self.error(format!("Routed {} tracks; {} connections did not fit and became bodge wires", r.routed, r.failed.len()));
+        }
+    }
+
     pub fn load_example(&mut self, id: &str) {
         if let Some(e) = examples::by_id(id) {
             let p = (e.build)(&self.lib);

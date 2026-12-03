@@ -238,6 +238,22 @@ pub struct Trace {
     pub width: f32,
     #[serde(default)]
     pub points: Vec<[f32; 2]>,
+    /// Copper layer of each segment (0 = top, 1 = bottom), `points.len() + 1` entries.
+    /// Empty: all on top. Where consecutive segments change layer there is a via.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<u8>,
+}
+
+impl Trace {
+    /// Layer of segment `i` (0 = top).
+    pub fn layer(&self, i: usize) -> u8 {
+        self.layers.get(i).copied().unwrap_or(0)
+    }
+
+    /// Indices of the route points where the trace changes layer (a via).
+    pub fn vias(&self) -> Vec<usize> {
+        (0..self.points.len()).filter(|&i| self.layer(i) != self.layer(i + 1)).collect()
+    }
 }
 
 /// Insulated jumper wire between any two pads (also between boards).
@@ -274,6 +290,10 @@ pub struct SimSettings {
     /// Apply manufacturing tolerances to component values.
     #[serde(default)]
     pub tolerances: bool,
+    /// Copper that touches on a board (tracks crossing, a track over a foreign pad,
+    /// overlapping pads) is a short circuit, like on the real board.
+    #[serde(default = "default_true")]
+    pub drc_shorts: bool,
     /// Largest analog time step (s).
     #[serde(default = "default_max_step")]
     pub max_step: f64,
@@ -289,6 +309,9 @@ pub struct SimSettings {
     pub speed: f64,
 }
 
+fn default_true() -> bool {
+    true
+}
 fn default_max_step() -> f64 {
     50e-6
 }
@@ -304,7 +327,7 @@ fn default_speed() -> f64 {
 
 impl Default for SimSettings {
     fn default() -> Self {
-        Self { conductor_resistance: false, tolerances: false, max_step: default_max_step(), mcu_quantum: default_quantum(), min_edge_step: default_min_edge(), speed: 1.0 }
+        Self { conductor_resistance: false, tolerances: false, drc_shorts: true, max_step: default_max_step(), mcu_quantum: default_quantum(), min_edge_step: default_min_edge(), speed: 1.0 }
     }
 }
 
@@ -428,7 +451,7 @@ impl Project {
     }
 
     pub fn add_trace(&mut self, board: Id, a: PadRef, b: PadRef, width: f32) {
-        self.traces.push(Trace { board, a, b, width, points: Vec::new() });
+        self.traces.push(Trace { board, a, b, width, points: Vec::new(), layers: Vec::new() });
     }
 
     pub fn add_wire(&mut self, a: PadRef, b: PadRef, color: [u8; 3]) {

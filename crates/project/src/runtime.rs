@@ -118,6 +118,8 @@ pub struct Layout {
     pub warnings: Vec<String>,
     pub unknowns: usize,
     pub device_count: usize,
+    /// Copper design-rule violations: (board, board-local point).
+    pub drc: Vec<(Id, [f32; 2])>,
 }
 
 /// Everything the renderer needs from one simulation frame.
@@ -607,7 +609,8 @@ impl SimRuntime {
         }
 
         let settings = &project.settings;
-        let layout = Arc::new(Layout { nets: nl.nets, pad_net: nl.pad_net, pad_node: nl.pad_node, warnings, unknowns: sim.unknown_count(), device_count });
+        let drc = nl.drc.iter().map(|v| (v.board, v.at)).collect();
+        let layout = Arc::new(Layout { nets: nl.nets, pad_net: nl.pad_net, pad_node: nl.pad_node, warnings, unknowns: sim.unknown_count(), device_count, drc });
         Self {
             sim,
             layout,
