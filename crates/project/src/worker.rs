@@ -29,6 +29,8 @@ pub enum Command {
     Sticks(crate::radio::Sticks),
     Serial { part: Id, bytes: Vec<u8> },
     SetProbes(Vec<PadRef>),
+    /// Replace destroyed parts with new ones (None: all of them).
+    Repair(Option<Id>),
     /// Stop the simulation and clear it.
     Unload,
     Shutdown,
@@ -115,7 +117,16 @@ fn worker_loop(rx: Receiver<Command>, latest: Arc<Mutex<Arc<Snapshot>>>, lib: Ar
                 Command::Shutdown => return,
                 Command::Load { project: p, run } => {
                     speed = p.settings.speed.clamp(0.001, 100.0);
-                    rt = Some(build(&p, &probes));
+                    // Burnt parts stay burnt across edits (same part, same kind).
+                    let mut dmg = rt.as_ref().map(|r| r.damage()).unwrap_or_default();
+                    if let Some(old) = project.as_ref().filter(|o| o.name == p.name) {
+                        dmg.retain(|id, _| old.part(*id).zip(p.part(*id)).is_some_and(|(a, b)| a.def == b.def));
+                    } else {
+                        dmg.clear();
+                    }
+                    let mut r = build(&p, &probes);
+                    r.apply_damage(&dmg);
+                    rt = Some(r);
                     project = Some(*p);
                     generation += 1;
                     running = run;
@@ -139,9 +150,29 @@ fn worker_loop(rx: Receiver<Command>, latest: Arc<Mutex<Arc<Snapshot>>>, lib: Ar
                     debt = 0.0;
                 }
                 Command::Pause => running = false,
+                Command::Repair(part) => {
+                    if let (Some(p), Some(r)) = (&project, rt.as_ref()) {
+                        let mut dmg = r.damage();
+                        match part {
+                            Some(id) => {
+                                dmg.remove(&id);
+                            }
+                            None => dmg.clear(),
+                        }
+                        let mut r = build(p, &probes);
+                        r.apply_damage(&dmg);
+                        rt = Some(r);
+                        generation += 1;
+                        debt = 0.0;
+                    }
+                }
                 Command::Reset => {
                     if let Some(p) = &project {
-                        rt = Some(build(p, &probes));
+                        // A power cycle does not repair burnt parts.
+                        let dmg = rt.as_ref().map(|r| r.damage()).unwrap_or_default();
+                        let mut r = build(p, &probes);
+                        r.apply_damage(&dmg);
+                        rt = Some(r);
                         generation += 1;
                         debt = 0.0;
                     }

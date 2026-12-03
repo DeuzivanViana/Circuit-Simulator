@@ -115,17 +115,26 @@ pub struct Simulator {
     pub newton_iterations: u64,
     /// Statistics: accepted transient steps.
     pub accepted_steps: u64,
+    /// First branch and branch count of every device (for disabling it).
+    branch_ranges: Vec<(usize, usize)>,
+    /// Devices taken out of the circuit (a component that failed open).
+    disabled: Vec<bool>,
+    /// Extra resistances between nodes (a component that failed short).
+    shorts: Vec<(NodeId, NodeId, f64)>,
 }
 
 impl Simulator {
     pub fn new(mut circuit: Circuit, options: SimulatorOptions) -> Self {
         let mut next_node = circuit.node_count();
         let mut next_branch = 0;
+        let mut branch_ranges = Vec::with_capacity(circuit.devices.len());
         for d in circuit.devices.iter_mut() {
             d.assign_indices(next_node, next_branch);
             next_node += d.internal_node_count();
+            branch_ranges.push((next_branch, d.branch_count()));
             next_branch += d.branch_count();
         }
+        let device_count = circuit.devices.len();
         // Internal nodes need names too.
         let external = circuit.node_count();
         for i in external..next_node {
@@ -154,7 +163,30 @@ impl Simulator {
             last_solve_time: 0.0,
             newton_iterations: 0,
             accepted_steps: 0,
+            branch_ranges,
+            disabled: vec![false; device_count],
+            shorts: Vec::new(),
         }
+    }
+
+    /// Take a device out of the circuit, as if it had failed open (burnt resistor, LED
+    /// with a broken bond wire, dead chip). Its branch currents are forced to zero.
+    pub fn disable_device(&mut self, id: DeviceId) {
+        if let Some(d) = self.disabled.get_mut(id.0) {
+            *d = true;
+            self.discontinuity = true;
+        }
+    }
+
+    pub fn is_disabled(&self, id: DeviceId) -> bool {
+        self.disabled.get(id.0).copied().unwrap_or(false)
+    }
+
+    /// Add a resistance between two nodes, as if a component had failed short (punched
+    /// through electrolytic, shorted transistor junction).
+    pub fn add_short(&mut self, a: NodeId, b: NodeId, ohms: f64) {
+        self.shorts.push((a, b, ohms.max(1e-3)));
+        self.discontinuity = true;
     }
 
     pub fn circuit(&self) -> &Circuit {
@@ -210,7 +242,11 @@ impl Simulator {
     }
 
     pub fn report(&self, id: DeviceId) -> DeviceReport {
-        self.circuit.devices[id.0].report(&self.solution)
+        let d = &self.circuit.devices[id.0];
+        if self.disabled[id.0] {
+            return DeviceReport { terminal_currents: vec![0.0; d.terminals().len()], power: 0.0, extra: Vec::new() };
+        }
+        d.report(&self.solution)
     }
 
     /// Tell the solver that an external input changed abruptly (switch, MCU pin...).
@@ -274,8 +310,20 @@ impl Simulator {
                     iteration,
                     state_changed: false,
                 };
-                for d in self.circuit.devices.iter_mut() {
+                for (i, d) in self.circuit.devices.iter_mut().enumerate() {
+                    if self.disabled[i] {
+                        // Open circuit: no stamp, its branch currents pinned to zero.
+                        let (first, count) = self.branch_ranges[i];
+                        for b in first..first + count {
+                            let r = st.branch_index(b);
+                            st.add_matrix(Some(r), Some(r), 1.0);
+                        }
+                        continue;
+                    }
                     d.stamp(&mut st);
+                }
+                for &(a, b, r) in &self.shorts {
+                    st.conductance(a, b, 1.0 / r);
                 }
                 state_changed = st.state_changed;
             }

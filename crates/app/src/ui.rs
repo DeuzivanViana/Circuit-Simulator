@@ -294,6 +294,9 @@ fn menu_bar(ui: &Ui, st: &mut UiState, app: &mut App) -> f32 {
             if ui.menu_item_config(label).shortcut("F5").build() {
                 app.set_running(!app.running);
             }
+            if ui.menu_item("Replace burnt parts") {
+                app.worker.send(cs_project::Command::Repair(None));
+            }
             if ui.menu_item("Reset (power cycle)") {
                 app.reset_sim();
             }
@@ -473,6 +476,7 @@ fn flight_hud(ui: &Ui, fonts: &UiFonts, app: &mut App) {
     let flags = WindowFlags::NO_DECORATION | WindowFlags::ALWAYS_AUTO_RESIZE | WindowFlags::NO_SAVED_SETTINGS | WindowFlags::NO_FOCUS_ON_APPEARING | WindowFlags::NO_NAV | WindowFlags::NO_DOCKING | WindowFlags::NO_INPUTS;
     let s = app.sticks;
     let readouts = app.flight_readouts();
+    let spinning = app.motors_spinning();
     ui.window("##flight")
         .flags(flags)
         .position([cx + 14.0, cy + ch - 14.0], Condition::Always)
@@ -481,8 +485,10 @@ fn flight_hud(ui: &Ui, fonts: &UiFonts, app: &mut App) {
         .build(|| {
             {
                 let _f = ui.push_font(fonts.bold);
-                if s.arm {
+                if s.arm && spinning {
                     ui.text_colored([0.95, 0.35, 0.35, 1.0], "ARMED");
+                } else if s.arm {
+                    ui.text_colored([0.95, 0.75, 0.3, 1.0], "ARMING…");
                 } else {
                     ui.text_colored(DIM, "DISARMED");
                 }
@@ -507,6 +513,12 @@ fn flight_hud(ui: &Ui, fonts: &UiFonts, app: &mut App) {
                 ui.text_colored(DIM, format!("{k:<15}"));
                 ui.same_line();
                 ui.text(v);
+            }
+            if s.arm && !spinning {
+                ui.text_colored([0.95, 0.75, 0.3, 1.0], "Motors stopped: the flight controller arms only");
+                ui.text_colored([0.95, 0.75, 0.3, 1.0], "with the throttle at zero (X, then Enter twice)");
+            } else if spinning && s.throttle < 0.3 {
+                ui.text_colored(DIM, "Hold W: it lifts off at about 38 % throttle");
             }
             ui.separator();
             ui.text_colored(FAINT, "Enter arm · W/S throttle · arrows pitch/roll");
@@ -943,7 +955,14 @@ fn inspector(ui: &Ui, fonts: &UiFonts, st: &mut UiState, app: &mut App) {
         let Some(part) = app.project.part(id).cloned() else { return };
         heading(ui, fonts, &part.refdes);
         if let Some(ps) = snap.parts.get(&id) {
-            if ps.overload {
+            if let Some(why) = &ps.damaged {
+                ui.text_colored(DANGER, "✖ Destroyed");
+                ui.text_wrapped(why);
+                if ui.button("Replace with a new one") {
+                    app.worker.send(cs_project::Command::Repair(Some(id)));
+                }
+                ui.separator();
+            } else if ps.overload {
                 ui.text_colored(DANGER, "⚠ Operating outside its rating");
             }
             if !ps.readouts.is_empty() {

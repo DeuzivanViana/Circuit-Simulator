@@ -271,3 +271,36 @@ fn quad_takes_off_level() {
     assert!(alt > 0.5, "altitude {alt} m");
     assert!(tilt < 15.0, "tilt {tilt}°");
 }
+
+fn damaged(rt: &mut SimRuntime) -> Vec<(Id, String)> {
+    let s = rt.snapshot(0, true, 1.0);
+    s.parts.iter().filter_map(|(id, st)| st.damaged.clone().map(|d| (*id, d))).collect()
+}
+
+#[test]
+fn led_without_resistor_burns_open() {
+    let lib = Library::standard();
+    let mut p = (examples::by_id("led_basics").unwrap().build)(&lib);
+    // Replace the red LED's 220 Ω with a near short.
+    let r = p.parts.iter().find(|x| x.def == "resistor" && x.params.get("value").map(|v| v.as_f64()) == Some(220.0)).unwrap().id;
+    p.part_mut(r).unwrap().params.insert("value".into(), ParamValue::Number(0.1));
+    let mut rt = SimRuntime::new(&p, &lib, &fw());
+    let sw = p.part_by_refdes("SW1").unwrap().id;
+    let red = p.part_by_refdes("LED1").unwrap().id;
+    rt.set_pressed(sw, true);
+    run(&mut rt, 0.4);
+    let d = damaged(&mut rt);
+    assert!(d.iter().any(|(id, _)| *id == red), "damaged: {d:?}");
+    let s = rt.snapshot(0, true, 1.0);
+    assert!(s.parts[&red].glow < 0.01);
+}
+
+#[test]
+fn examples_survive_normal_operation() {
+    for e in examples::all() {
+        let (_, mut rt) = load(e.id);
+        run(&mut rt, 0.6);
+        let d = damaged(&mut rt);
+        assert!(d.is_empty(), "{}: {d:?}", e.id);
+    }
+}

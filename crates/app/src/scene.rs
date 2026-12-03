@@ -473,7 +473,16 @@ impl Scene {
         let selected = hl.selected_parts.contains(&part.id);
         let hovered = hl.hover_part == Some(part.id);
         let accent = [46.0 / 255.0 * 0.16, 214.0 / 255.0 * 0.16, 194.0 / 255.0 * 0.16];
+        let burnt = state.and_then(|s| s.damaged.as_ref()).is_some();
         let tint = |mut pbr: Pbr| -> Pbr {
+            if burnt && ghost.is_none() {
+                // Charred: dark, sooty, matte.
+                let a = pbr.albedo;
+                pbr.albedo = [a[0] * 0.16 + 0.03, a[1] * 0.13 + 0.025, a[2] * 0.11 + 0.02, a[3]];
+                pbr.roughness = 0.92;
+                pbr.metallic *= 0.3;
+                pbr.emissive = [0.0; 3];
+            }
             if let Some(ok) = ghost {
                 pbr.albedo = if ok { [0.18, 0.84, 0.76, 0.45] } else { [0.93, 0.33, 0.36, 0.45] };
                 pbr.tex = TexRef::None;
@@ -620,6 +629,23 @@ impl Scene {
                     let mut lp = Pbr::solid(ink, 0.0, 0.7);
                     lp.tex = TexRef::Mask(tex);
                     self.push(MeshKind::QuadRt, bf.mul(&Mat4::scale([h * aspect, h, 1.0])), lp);
+                }
+            }
+        }
+        // Smoke for a few seconds after the part burnt out.
+        if let (Some(st), None) = (state, ghost) {
+            let age = (snap.time - st.damaged_at) as f32;
+            if st.damaged.is_some() && (0.0..5.0).contains(&age) {
+                let top = fp.height().max(1.0);
+                for k in 0..7 {
+                    let ph = (age * 0.9 + k as f32 * 0.143).fract();
+                    let rise = ph * 28.0;
+                    let size = 2.0 + ph * 9.0;
+                    let a = (1.0 - ph) * 0.35 * (1.0 - age / 5.0);
+                    let drift = [(k as f32 * 2.1).sin() * ph * 4.0, (k as f32 * 1.3).cos() * ph * 4.0];
+                    let p = [drift[0], drift[1], top + rise];
+                    let m = frame.mul(&Mat4::translate(p)).mul(&Mat4::scale([size, size, size]));
+                    self.push(MeshKind::Dome, m, Pbr::solid([70, 68, 66], 0.0, 1.0).alpha(a));
                 }
             }
         }

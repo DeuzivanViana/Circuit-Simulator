@@ -118,6 +118,8 @@ pub struct App {
     /// Flight mode: keyboard / gamepad drive the RC transmitter, the camera chases the
     /// airframe.
     pub flying: bool,
+    /// Parts already reported as destroyed (toast once).
+    known_damage: std::collections::HashSet<Id>,
     pub sticks: cs_project::radio::Sticks,
     pub sent_sticks: Option<cs_project::radio::Sticks>,
     /// The gamepad's sticks are in use (set when it moves, cleared by the keyboard).
@@ -304,6 +306,7 @@ impl App {
             time: 0.0,
             pending_frame: false,
             flying: false,
+            known_damage: Default::default(),
             sticks: cs_project::radio::Sticks::default(),
             sent_sticks: None,
             pad_active: false,
@@ -793,6 +796,16 @@ impl App {
         self.time = now();
         self.snap = self.worker.snapshot();
         self.toasts.retain(|t| t.until > self.time);
+        let snap = self.snap.clone();
+        for (id, st) in &snap.parts {
+            if let Some(why) = &st.damaged {
+                if self.known_damage.insert(*id) {
+                    let name = self.project.part(*id).map(|p| p.refdes.clone()).unwrap_or_default();
+                    self.error(format!("{name} burnt out: {why}"));
+                }
+            }
+        }
+        self.known_damage.retain(|id| snap.parts.get(id).is_some_and(|s| s.damaged.is_some()));
         let mut wheel = unsafe { ffi::GetMouseWheelMove() };
         if self.pending_frame {
             self.pending_frame = false;

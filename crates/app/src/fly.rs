@@ -77,6 +77,10 @@ impl App {
                 s.throttle = 0.0;
             }
             if pressed(K::KEY_ENTER) || pressed(K::KEY_KP_ENTER) {
+                // Flight controllers only arm with the throttle at minimum.
+                if !s.arm {
+                    s.throttle = 0.0;
+                }
                 s.arm = !s.arm;
             }
             if pressed(K::KEY_M) {
@@ -128,6 +132,13 @@ impl App {
             let nose = x.rotate([0.0, 1.0, 0.0]);
             self.cam.chase(x.t, [nose[0], nose[1]], self.chase_dist, dt as f32);
         }
+    }
+
+    /// Propellers turning (the flight controller really armed, not just the switch).
+    pub fn motors_spinning(&self) -> bool {
+        self.project.parts.iter().filter(|p| p.def == "quad_motor" || p.def == "drone_motor").any(|p| {
+            self.snap.parts.get(&p.id).and_then(|s| s.readouts.iter().find(|r| r.0 == "Speed")).and_then(|r| r.1.trim_end_matches(" rpm").trim().parse::<f64>().ok()).is_some_and(|rpm| rpm.abs() > 300.0)
+        })
     }
 
     /// Readouts for the flight HUD.

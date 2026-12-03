@@ -153,6 +153,10 @@ fn build_mcu(kind: McuKind, package: &str, ctx: &mut BuildCtx) {
     let (vcc, gnd) = (vcc.unwrap(), gnd.unwrap());
     let name = ctx.name("");
     let bank = ctx.circuit.add_device(DigitalIoBank::new(name, vcc, gnd, &nodes, IoElectrical::avr_5v()));
+    // Absolute maximum ratings (ATmega328P / ATtiny85 datasheets): 6.0 V on VCC,
+    // 40 mA per I/O pin.
+    ctx.bind(Binding::Rating { device: bank, what: RatingKind::Voltage, limit: 6.0 });
+    ctx.bind(Binding::Rating { device: bank, what: RatingKind::PinCurrent, limit: 0.040 });
     ctx.bind(Binding::Mcu { kind, bank, pins, vcc, gnd });
 }
 

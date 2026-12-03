@@ -28,6 +28,8 @@ pub struct PartModel {
     pub def: String,
     pub params: Params,
     pub bindings: Vec<Binding>,
+    /// Engine devices this part created (indices into the circuit's device list).
+    pub devices: std::ops::Range<usize>,
 }
 
 /// Result of [`build`].
@@ -260,10 +262,12 @@ pub fn build(project: &Project, lib: &Library) -> Netlist {
                 }
             }
         }
+        let first_device = circuit.devices().len();
         let mut ctx = BuildCtx::new(&mut circuit, &part.refdes, &pin_nets, &settings, stable_seed(&part.refdes)).with_floating(&floating);
         (def.build)(&params, &mut ctx);
         let bindings = std::mem::take(&mut ctx.bindings);
-        parts.push(PartModel { part: part.id, refdes: part.refdes.clone(), def: part.def.clone(), params, bindings });
+        let devices = first_device..circuit.devices().len();
+        parts.push(PartModel { part: part.id, refdes: part.refdes.clone(), def: part.def.clone(), params, bindings, devices });
     }
 
     // 5b. Circuits that share no conductor with the ground reference (two USB-powered

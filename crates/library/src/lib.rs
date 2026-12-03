@@ -209,6 +209,8 @@ pub enum RatingKind {
     ReverseVoltage,
     /// Voltage across terminals 0-1 (V).
     Voltage,
+    /// Largest current into any I/O pin of a digital bank (terminals 2..) (A).
+    PinCurrent,
 }
 
 /// Global options affecting model building.

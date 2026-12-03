@@ -87,6 +87,10 @@ pub struct PartState {
     pub readouts: Vec<(String, String)>,
     /// Absolute maximum rating exceeded.
     pub overload: bool,
+    /// The part was destroyed (reason). It stays dead until it is replaced.
+    pub damaged: Option<String>,
+    /// Simulation time when it failed (smoke animation).
+    pub damaged_at: f64,
 }
 
 /// Emulated display contents.
@@ -174,6 +178,8 @@ struct McuRt {
     unbound: Vec<u8>,
     unbound_v: Vec<f64>,
     serial: String,
+    /// The chip was destroyed: it no longer runs.
+    dead: bool,
     firmware: Option<String>,
     firmware_error: Option<String>,
     instr_mark: u64,
@@ -320,6 +326,33 @@ pub struct SimRuntime {
     last_steps: u64,
     newton_mark: u64,
     mark_time: f64,
+    /// Filtered stress (value / rating) per (part index, binding index).
+    stress: HashMap<(usize, usize), f64>,
+    /// Destroyed parts: reason and failure time.
+    damaged: HashMap<Id, (String, f64)>,
+    next_damage_check: f64,
+}
+
+/// How a rating turns into damage: thermal time constant (s) of the filtered stress
+/// and the stress (value / rating) at which the part fails. Ratings are the datasheet
+/// absolute maximums, so parts survive a little over them but not much or for long.
+fn stress_model(def: &str, what: RatingKind) -> Option<(f64, f64)> {
+    Some(match (def, what) {
+        // Linear regulators have current limiting and thermal shutdown: no damage.
+        ("regulator", _) => return None,
+        // Resistor bodies take a second or two to cook; they burn open at ~2.5x.
+        ("resistor" | "potentiometer", RatingKind::Power) => (1.2, 2.5),
+        (_, RatingKind::Power) => (0.25, 1.6),
+        // LEDs: the die overheats in tens of ms at 3-4x the rated current.
+        (_, RatingKind::Current) => (0.05, 3.5),
+        // Electrolytics vent after ~0.5 s of a couple of volts reversed.
+        (_, RatingKind::ReverseVoltage) => (0.4, 2.0),
+        // Capacitor dielectrics have margin; silicon does not.
+        ("capacitor_electrolytic" | "capacitor_ceramic", RatingKind::Voltage) => (0.2, 1.35),
+        (_, RatingKind::Voltage) => (0.004, 1.12),
+        // Output drivers fuse at ~2x their absolute maximum within a fraction of a second.
+        (_, RatingKind::PinCurrent) => (0.15, 2.0),
+    })
 }
 
 fn to_engine(d: cs_avr::PinDrive) -> PinDrive {
@@ -399,6 +432,7 @@ impl SimRuntime {
                             lazy,
                             last_vcc: -1.0,
                             serial: String::new(),
+                            dead: false,
                             firmware: fw,
                             firmware_error: fw_err,
                             instr_mark: 0,
@@ -599,6 +633,9 @@ impl SimRuntime {
             last_steps: u64::MAX,
             newton_mark: 0,
             mark_time: 0.0,
+            stress: HashMap::new(),
+            damaged: HashMap::new(),
+            next_damage_check: 0.0,
         }
     }
 
@@ -637,6 +674,9 @@ impl SimRuntime {
                 }
             }
             for m in self.mcus.iter_mut() {
+                if m.dead {
+                    continue;
+                }
                 loop {
                     let mt = m.local_time();
                     if mt >= target - 1e-12 {
@@ -670,6 +710,12 @@ impl SimRuntime {
                 continue;
             }
             let h = t_next - t;
+            // Ratings are checked on the solved state, before new pin drives apply.
+            if t_next >= self.next_damage_check {
+                let dt = (t_next - self.next_damage_check + 5e-4).clamp(1e-5, 0.05);
+                self.next_damage_check = t_next + 5e-4;
+                self.check_damage(dt);
+            }
             self.apply_drives(t_next);
             let mut external = false;
             if !self.rf_rx.is_empty() || !self.rf_tx.is_empty() {
@@ -698,6 +744,103 @@ impl SimRuntime {
                 self.update_imus(h);
             }
             self.accumulate(h);
+        }
+    }
+
+    /// Integrate the stress of every rated part and destroy the ones pushed past their
+    /// limits (called every 0.5 ms of simulated time).
+    fn check_damage(&mut self, dt: f64) {
+        let mut kill = Vec::new();
+        {
+            let sol = self.sim.solution();
+            for (pi, pm) in self.parts.iter().enumerate() {
+                if self.damaged.contains_key(&pm.part) {
+                    continue;
+                }
+                for (bi, b) in pm.bindings.iter().enumerate() {
+                    let Binding::Rating { device, what, limit } = b else { continue };
+                    let Some((tau, fail)) = stress_model(&pm.def, *what) else { continue };
+                    let t = self.sim.circuit().device(*device).terminals();
+                    let (value, unit, label) = match what {
+                        RatingKind::Power => (self.sim.report(*device).power.max(0.0), "W", "dissipation"),
+                        RatingKind::Current => (self.sim.report(*device).terminal_currents.first().copied().unwrap_or(0.0).abs(), "A", "current"),
+                        RatingKind::Voltage => ((sol.voltage(t[0]) - sol.voltage(t[1])).abs(), "V", "voltage"),
+                        RatingKind::ReverseVoltage => ((sol.voltage(t[1]) - sol.voltage(t[0])).max(0.0), "V", "reverse voltage"),
+                        RatingKind::PinCurrent => (self.sim.report(*device).terminal_currents.iter().skip(2).fold(0.0f64, |m, c| m.max(c.abs())), "A", "pin current"),
+                    };
+                    let ratio = value / limit.max(1e-12);
+                    let s = self.stress.entry((pi, bi)).or_insert(0.0);
+                    *s += (ratio - *s) * (dt / tau).min(1.0);
+                    if *s > fail {
+                        kill.push((pi, format!("{label} {} for its {} rating", format_si(value, unit), format_si(*limit, unit))));
+                        break;
+                    }
+                }
+            }
+        }
+        let now = self.sim.time();
+        for (pi, why) in kill {
+            self.destroy(pi, why, now);
+        }
+    }
+
+    /// Apply a failure: how real parts of this kind die (open, short, dead chip).
+    fn destroy(&mut self, pi: usize, why: String, at: f64) {
+        let pm = &self.parts[pi];
+        let part = pm.part;
+        let devs: Vec<DeviceId> = pm.devices.clone().map(DeviceId).collect();
+        let short = |sim: &mut Simulator, d: DeviceId, a: usize, b: usize, r: f64| {
+            let t = sim.circuit().device(d).terminals().to_vec();
+            if t.len() > a.max(b) {
+                sim.add_short(t[a], t[b], r);
+            }
+        };
+        match pm.def.as_str() {
+            // Dielectric punch-through / vented electrolytic, shorted junctions.
+            "capacitor_electrolytic" | "capacitor_ceramic" | "diode" => {
+                if let Some(&d) = devs.first() {
+                    short(&mut self.sim, d, 0, 1, 0.3);
+                }
+            }
+            "bjt" | "mosfet" => {
+                // The main device is the transistor itself (C-E / D-S fail short).
+                if let Some(&d) = devs.iter().find(|d| self.sim.circuit().device(**d).terminals().len() == 3) {
+                    short(&mut self.sim, d, 0, 2, 0.5);
+                    self.sim.disable_device(d);
+                }
+            }
+            // Everything else fails open: burnt resistor, LED with a fused bond wire,
+            // dead chip or module.
+            _ => {
+                for &d in &devs {
+                    self.sim.disable_device(d);
+                }
+            }
+        }
+        for m in self.mcus.iter_mut().filter(|m| m.part == part) {
+            m.dead = true;
+            m.serial.push_str("\n[chip destroyed]\n");
+        }
+        self.oleds.retain(|o| o.part != part);
+        self.imus.retain(|o| o.part != part);
+        self.rf_tx.retain(|o| o.part != part);
+        self.rf_rx.retain(|o| o.part != part);
+        self.rc.retain(|o| o.part != part);
+        self.leds.retain(|l| l.part != part);
+        self.damaged.insert(part, (why, at));
+    }
+
+    /// Destroyed parts (kept by the worker across rebuilds until they are replaced).
+    pub fn damage(&self) -> HashMap<Id, (String, f64)> {
+        self.damaged.clone()
+    }
+
+    /// Re-apply failures carried over from a previous run of the same project.
+    pub fn apply_damage(&mut self, d: &HashMap<Id, (String, f64)>) {
+        for (part, (why, _)) in d {
+            if let Some(pi) = self.parts.iter().position(|p| p.part == *part) {
+                self.destroy(pi, why.clone(), 0.0);
+            }
         }
     }
 
@@ -997,6 +1140,13 @@ impl SimRuntime {
         for pm in &self.parts {
             let st = snap.parts.entry(pm.part).or_default();
             st.actuated = self.pressed.contains(&pm.part);
+            if let Some((why, at)) = self.damaged.get(&pm.part) {
+                st.damaged = Some(why.clone());
+                st.damaged_at = *at;
+                st.glow = 0.0;
+                st.readouts.insert(0, ("DESTROYED".into(), why.clone()));
+                snap.warnings.push((pm.part, format!("{} destroyed: {why}", pm.refdes)));
+            }
             for b in &pm.bindings {
                 match b {
                     Binding::Rating { device, what, limit } => {
@@ -1016,7 +1166,14 @@ impl SimRuntime {
                                 let v = sol.voltage(t[1]) - sol.voltage(t[0]);
                                 (v, "V", "reverse voltage", v > *limit)
                             }
+                            RatingKind::PinCurrent => {
+                                let i = r.terminal_currents.iter().skip(2).fold(0.0f64, |m, c| m.max(c.abs()));
+                                (i, "A", "pin current", i > *limit)
+                            }
                         };
+                        if self.damaged.contains_key(&pm.part) {
+                            continue;
+                        }
                         if exceeded {
                             st.overload = true;
                             snap.warnings.push((pm.part, format!("{} {label} {} exceeds rating {}", pm.refdes, format_si(value, unit), format_si(*limit, unit))));
